@@ -18,29 +18,37 @@ docker compose up --build
 
 This starts the database, the API with the dashboard, and two workers. The first build downloads libraries, so it takes a few minutes.
 
-Then open **http://localhost:8080**. Under **Workflows** you can draw a workflow, run it and watch each step change colour.
+Then open **http://localhost:8080** and create an account. The first person to sign up owns everything that was made before accounts existed. Everyone after that gets a team of their own, unless they use an invite link.
+
+Under **Workflows** you can draw a workflow, run it and watch each step change colour.
 
 ## Try the API (PowerShell)
+
+Create an API key on the **Team** page, then use it here:
+
+```powershell
+$headers = @{ Authorization = "Bearer PASTE-YOUR-KEY" }
+```
 
 Add a job, then look at it:
 
 ```powershell
-$job = Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":5}}'
-Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)"
+$job = Invoke-RestMethod http://localhost:8080/api/jobs -Headers $headers -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":5}}'
+Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)" -Headers $headers
 ```
 
 **Retries:** this job fails twice, then works. It takes about 40 seconds (waits of 10 and 30).
 
 ```powershell
-Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.flaky","payload":{"failures":2}}'
+Invoke-RestMethod http://localhost:8080/api/jobs -Headers $headers -Method Post -ContentType application/json -Body '{"type":"demo.flaky","payload":{"failures":2}}'
 ```
 
 **Crash recovery:** start a 60-second job and kill the worker that has it.
 
 ```powershell
-$job = Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":60}}'
+$job = Invoke-RestMethod http://localhost:8080/api/jobs -Headers $headers -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":60}}'
 Start-Sleep 2
-$worker = (Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)").lockedBy
+$worker = (Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)" -Headers $headers).lockedBy
 docker kill ($worker.Split('-')[0])
 ```
 
@@ -57,14 +65,16 @@ $body = @'
   {"name": "d", "type": "demo.sleep", "payload": {"seconds": 1}, "dependsOn": ["b", "c"]}
 ]}
 '@
-$workflow = Invoke-RestMethod http://localhost:8080/api/workflows -Method Post -ContentType application/json -Body $body
-$run = Invoke-RestMethod "http://localhost:8080/api/workflows/$($workflow.id)/runs" -Method Post
-(Invoke-RestMethod "http://localhost:8080/api/runs/$($run.id)").steps | Format-Table name, status, attempts
+$workflow = Invoke-RestMethod http://localhost:8080/api/workflows -Headers $headers -Method Post -ContentType application/json -Body $body
+$run = Invoke-RestMethod "http://localhost:8080/api/workflows/$($workflow.id)/runs" -Headers $headers -Method Post
+(Invoke-RestMethod "http://localhost:8080/api/runs/$($run.id)" -Headers $headers).steps | Format-Table name, status, attempts
 ```
 
 Repeat the last line to watch it move.
 
 ## API
+
+Every request needs a login or an API key, and only reaches the data of its own team.
 
 | Request | What it does |
 |---|---|
@@ -81,7 +91,10 @@ Repeat the last line to watch it move.
 | `GET /api/workflows/{id}/runs` | Lists its runs, newest first |
 | `GET /api/runs/{id}` | Shows a run with every step |
 | `GET /api/job-types` | Lists the job types you can use |
-| `GET /api/events` | Sends a `change` event whenever a job changes (Server-Sent Events) |
+| `GET /api/events` | Sends a `change` event whenever one of the team's jobs changes (Server-Sent Events) |
+| `GET /api/team` | Lists members and API keys |
+| `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | Creates and deletes API keys (owner only) |
+| `POST /api/team/invites`, `DELETE /api/team/members/{id}` | Invites and removes people (owner only) |
 
 Fields for a new job. Only `type` is required.
 
@@ -110,6 +123,9 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 | A worker crashes | Workers send a heartbeat every 5 seconds. After 20 seconds of silence, another worker takes the job back | `JobRepository.recoverAbandoned` |
 | A worker that only seemed dead comes back | Each run is identified by worker and attempt number, so an old run can't overwrite a newer one | `JobRepository.STILL_MINE` |
 | Dashboards must update at once, but workers are separate processes | A database trigger sends `NOTIFY`, the API listens and tells the browsers through Server-Sent Events | `ChangeFeed` |
+| One team must never see another's data | The team comes from the login, never from the request, and every query filters by it | `Caller`, `TeamTest` |
+| Another website sends a request with your cookie | Changes need a CSRF token that other sites can't read | `SecurityConfig` |
+| Someone reads the database | Passwords use bcrypt. Sessions, API keys and invites are stored only as hashes | `Secrets` |
 | A job hangs | It's interrupted after 10 minutes | `Worker.heartbeat` |
 | A worker is stopped for a deploy | It finishes its jobs or hands them back | `Worker.stop` |
 
@@ -156,7 +172,9 @@ Run the tests with `mvn test`. They start their own PostgreSQL, so Docker must b
 
 ## Known limits
 
-- There is no login yet, so the ports are only open to your own computer. Don't put it online before adding one.
+- The ports are only open to your own computer. To put it online, add HTTPS first.
+- Forgotten passwords can't be reset yet, because that needs an email service.
+- The limit on wrong passwords is kept in memory, so it resets on a restart.
 - Steps can't pass data to each other yet, and workflows can't be deleted.
 - A handler that ignores interrupts can't be stopped and keeps its slot.
 
@@ -165,5 +183,6 @@ Run the tests with `mvn test`. They start their own PostgreSQL, so Docker must b
 1. ~~Job engine~~
 2. ~~Workflows: jobs that run in order or in parallel~~
 3. ~~Angular dashboard with a visual workflow builder~~
-4. Load tests, monitoring and a live demo
-5. AI failure helper
+4. ~~Accounts, teams and API keys~~
+5. Load tests, monitoring and a live demo
+6. AI failure helper

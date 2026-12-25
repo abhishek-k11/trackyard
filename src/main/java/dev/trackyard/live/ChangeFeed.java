@@ -4,8 +4,13 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.postgresql.PGConnection;
 import org.postgresql.PGNotification;
@@ -20,8 +25,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter.SseEvent
  * Tells open dashboards that something changed, using Server-Sent Events.
  *
  * <p>Workers are separate processes, so the news travels through PostgreSQL: a
- * trigger sends NOTIFY, and this class listens for it. The message carries no
- * data. Dashboards simply load what they show again.
+ * trigger sends NOTIFY with the team's id, and this class listens for it. Only that
+ * team's dashboards hear about it, and they simply load what they show again.
  */
 @Component
 public class ChangeFeed implements SmartLifecycle {
@@ -32,7 +37,8 @@ public class ChangeFeed implements SmartLifecycle {
     private static final int PAUSE_MILLIS = 300;
 
     private final DataSource dataSource;
-    private final Set<SseEmitter> dashboards = ConcurrentHashMap.newKeySet();
+    /** Each open dashboard and the team it belongs to. */
+    private final Map<SseEmitter, UUID> dashboards = new ConcurrentHashMap<>();
     private volatile boolean open = true;
     private Thread listener;
 
@@ -40,11 +46,11 @@ public class ChangeFeed implements SmartLifecycle {
         this.dataSource = dataSource;
     }
 
-    public SseEmitter subscribe() {
+    public SseEmitter subscribe(UUID teamId) {
         SseEmitter dashboard = new SseEmitter(0L); // no time limit
         dashboard.onCompletion(() -> dashboards.remove(dashboard));
         dashboard.onError(error -> dashboards.remove(dashboard));
-        dashboards.add(dashboard);
+        dashboards.put(dashboard, teamId);
         startListening();
         return dashboard;
     }
@@ -61,14 +67,16 @@ public class ChangeFeed implements SmartLifecycle {
             try (Connection connection = dataSource.getConnection();
                     Statement statement = connection.createStatement()) {
                 statement.execute("LISTEN jobs_changed");
-                sendChange(); // something may have changed while nobody was listening
+                sendChange(Set.copyOf(dashboards.values())); // something may have changed while nobody was listening
                 PGConnection postgres = connection.unwrap(PGConnection.class);
                 while (open) {
                     PGNotification[] news = postgres.getNotifications(PING_MILLIS);
                     if (news == null || news.length == 0) {
-                        send(SseEmitter.event().comment("ping")); // finds closed dashboards
+                        send(Set.copyOf(dashboards.values()), () -> SseEmitter.event().comment("ping")); // finds closed dashboards
                     } else {
-                        sendChange();
+                        sendChange(Stream.of(news)
+                                .map(note -> UUID.fromString(note.getParameter()))
+                                .collect(Collectors.toSet()));
                         Thread.sleep(PAUSE_MILLIS);
                     }
                 }
@@ -83,18 +91,21 @@ public class ChangeFeed implements SmartLifecycle {
         }
     }
 
-    private void sendChange() {
-        send(SseEmitter.event().name("change").data("1"));
+    private void sendChange(Set<UUID> teams) {
+        send(teams, () -> SseEmitter.event().name("change").data("1"));
     }
 
-    private void send(SseEventBuilder event) {
-        for (SseEmitter dashboard : dashboards) {
+    private void send(Set<UUID> teams, Supplier<SseEventBuilder> event) {
+        dashboards.forEach((dashboard, team) -> {
+            if (!teams.contains(team)) {
+                return;
+            }
             try {
-                dashboard.send(event);
+                dashboard.send(event.get());
             } catch (IOException | IllegalStateException e) {
                 dashboards.remove(dashboard); // the browser tab was closed
             }
-        }
+        });
     }
 
     private static void pause() {
@@ -114,7 +125,7 @@ public class ChangeFeed implements SmartLifecycle {
     @Override
     public void stop() {
         open = false;
-        dashboards.forEach(SseEmitter::complete);
+        dashboards.keySet().forEach(SseEmitter::complete);
     }
 
     @Override

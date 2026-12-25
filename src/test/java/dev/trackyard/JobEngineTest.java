@@ -34,20 +34,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
-import org.flywaydb.core.Flyway;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Tests the queue and worker against a real PostgreSQL, because the locking is what matters. */
 class JobEngineTest {
+
+    /** Created by the database migrations. */
+    private static final UUID TEAM = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private static JdbcTemplate jdbc;
     private static JobRepository jobs;
@@ -57,14 +58,7 @@ class JobEngineTest {
 
     @BeforeAll
     static void startDatabase() {
-        // Testcontainers removes the database when the tests end
-        PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:19");
-        postgres.start();
-        PGSimpleDataSource dataSource = new PGSimpleDataSource();
-        dataSource.setUrl(postgres.getJdbcUrl());
-        dataSource.setUser(postgres.getUsername());
-        dataSource.setPassword(postgres.getPassword());
-        Flyway.configure().dataSource(dataSource).load().migrate();
+        DataSource dataSource = TestDatabase.create();
         jdbc = new JdbcTemplate(dataSource);
         TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         jobs = new JobRepository(jdbc, transaction);
@@ -96,7 +90,7 @@ class JobEngineTest {
         for (int i = 0; i < 4; i++) {
             startWorker(counter);
         }
-        waitFor(() -> jobs.countByStatus().get(JobStatus.COMPLETED) == 500);
+        waitFor(() -> jobs.countByStatus(TEAM).get(JobStatus.COMPLETED) == 500);
         assertEquals(500, runs.size());
         assertTrue(runs.values().stream().allMatch(count -> count.get() == 1));
     }
@@ -104,8 +98,8 @@ class JobEngineTest {
     @Test
     void sameIdempotencyKeyAddsOnlyOneJob() {
         NewJob request = new NewJob("x", "{}", 0, 4, null, "order-42");
-        JobRepository.AddResult first = jobs.add(request);
-        JobRepository.AddResult second = jobs.add(request);
+        JobRepository.AddResult first = jobs.add(TEAM, request);
+        JobRepository.AddResult second = jobs.add(TEAM, request);
         assertTrue(first.created());
         assertFalse(second.created());
         assertEquals(first.job().id(), second.job().id());
@@ -113,9 +107,9 @@ class JobEngineTest {
 
     @Test
     void higherPriorityGoesFirstAndFutureJobsWait() {
-        jobs.add(new NewJob("low", "{}", 0, 4, null, null));
-        jobs.add(new NewJob("high", "{}", 10, 4, null, null));
-        jobs.add(new NewJob("later", "{}", 99, 4, Instant.now().plusSeconds(3600), null));
+        jobs.add(TEAM, new NewJob("low", "{}", 0, 4, null, null));
+        jobs.add(TEAM, new NewJob("high", "{}", 10, 4, null, null));
+        jobs.add(TEAM, new NewJob("later", "{}", 99, 4, Instant.now().plusSeconds(3600), null));
         assertEquals("high", jobs.claim("w", 1).getFirst().type());
         assertEquals("low", jobs.claim("w", 1).getFirst().type());
         assertTrue(jobs.claim("w", 1).isEmpty());
@@ -171,7 +165,7 @@ class JobEngineTest {
         waitFor(() -> status(id) == JobStatus.DEAD);
         assertEquals(2, job(id).attempts());
 
-        assertTrue(jobs.revive(id).isPresent());
+        assertTrue(jobs.revive(TEAM, id).isPresent());
         waitFor(() -> status(id) == JobStatus.COMPLETED);
     }
 
@@ -250,14 +244,14 @@ class JobEngineTest {
     @Test
     void stepAfterTwoParentsAlwaysStartsWhenBothFinishAtOnce() {
         List<UUID> runs = new ArrayList<>();
-        workflows.create("race", List.of(step("a"), step("b"), step("c", "a", "b")));
+        workflows.create(TEAM, "race", List.of(step("a"), step("b"), step("c", "a", "b")));
         for (int i = 0; i < 100; i++) {
-            runs.add(workflows.start(workflows.list().getFirst()));
+            runs.add(workflows.start(workflows.list(TEAM).getFirst()));
         }
         for (int i = 0; i < 3; i++) {
             startWorker(handler("x", job -> { }));
         }
-        waitFor(() -> jobs.countByStatus().get(JobStatus.COMPLETED) == 300);
+        waitFor(() -> jobs.countByStatus(TEAM).get(JobStatus.COMPLETED) == 300);
         runs.forEach(run -> assertEquals(WorkflowRun.Status.COMPLETED, run(run).status()));
     }
 
@@ -277,7 +271,7 @@ class JobEngineTest {
 
         broken.set(false);
         UUID dead = run(run).steps().stream().filter(s -> s.name().equals("a")).findFirst().orElseThrow().jobId();
-        assertTrue(jobs.revive(dead).isPresent());
+        assertTrue(jobs.revive(TEAM, dead).isPresent());
         waitForRun(run, WorkflowRun.Status.COMPLETED);
         assertTrue(stepStatuses(run).values().stream().allMatch(s -> s == JobStatus.COMPLETED));
     }
@@ -292,7 +286,7 @@ class JobEngineTest {
 
         for (String name : List.of("a", "b")) {
             UUID dead = run(run).steps().stream().filter(s -> s.name().equals(name)).findFirst().orElseThrow().jobId();
-            jobs.revive(dead);
+            jobs.revive(TEAM, dead);
             jobs.complete(jobs.claim("w", 1).getFirst());
             boolean last = name.equals("b");
             assertEquals(last ? JobStatus.PENDING : JobStatus.CANCELLED, stepStatuses(run).get("c"));
@@ -314,10 +308,10 @@ class JobEngineTest {
         UUID run = start(step("a"), step("b", "a"));
         UUID id = run(run).workflowId();
         Step moved = new Step("new", "x", null, null, null, new Step.Position(40, 80));
-        workflows.update(id, "renamed", List.of(moved)).orElseThrow();
-        assertEquals("renamed", workflows.find(id).orElseThrow().name());
+        workflows.update(TEAM, id, "renamed", List.of(moved)).orElseThrow();
+        assertEquals("renamed", workflows.find(TEAM, id).orElseThrow().name());
         assertEquals(List.of(moved.position()),
-                workflows.find(id).orElseThrow().steps().stream().map(Step::position).toList());
+                workflows.find(TEAM, id).orElseThrow().steps().stream().map(Step::position).toList());
         assertEquals(Set.of("a", "b"), stepStatuses(run).keySet());
     }
 
@@ -338,11 +332,11 @@ class JobEngineTest {
     }
 
     private static UUID start(Step... steps) {
-        return workflows.start(workflows.create("test", List.of(steps)).orElseThrow());
+        return workflows.start(workflows.create(TEAM, "test", List.of(steps)).orElseThrow());
     }
 
     private static WorkflowRun run(UUID id) {
-        return workflows.findRun(id).orElseThrow();
+        return workflows.findRun(TEAM, id).orElseThrow();
     }
 
     private static Map<String, JobStatus> stepStatuses(UUID runId) {
@@ -390,7 +384,7 @@ class JobEngineTest {
     }
 
     private static UUID add(String type, int maxAttempts) {
-        return jobs.add(new NewJob(type, "{}", 0, maxAttempts, null, null)).job().id();
+        return jobs.add(TEAM, new NewJob(type, "{}", 0, maxAttempts, null, null)).job().id();
     }
 
     /** Makes it look as if the worker crashed a minute ago. */
@@ -399,7 +393,7 @@ class JobEngineTest {
     }
 
     private static Job job(UUID id) {
-        return jobs.find(id).orElseThrow();
+        return jobs.find(TEAM, id).orElseThrow();
     }
 
     private static JobStatus status(UUID id) {

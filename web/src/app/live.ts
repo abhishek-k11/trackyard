@@ -1,7 +1,8 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Injectable, Signal, computed, inject, signal } from '@angular/core';
+import { Injectable, Signal, computed, effect, inject, signal } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { catchError, map, of, scan, switchMap } from 'rxjs';
+import { Auth } from './auth';
 
 /** Listens to the server and counts up each time something changed there. */
 @Injectable({ providedIn: 'root' })
@@ -10,7 +11,14 @@ export class Live {
   readonly connected = signal(true);
 
   constructor() {
-    this.connect();
+    const auth = inject(Auth);
+    const isLoggedIn = computed(() => auth.user() !== null);
+    // Logging out reloads the page, which closes the connection
+    effect(() => {
+      if (isLoggedIn()) {
+        this.connect();
+      }
+    });
   }
 
   private connect(): void {
@@ -68,9 +76,12 @@ export function liveData<T>(url: () => string | undefined): Loaded<T> {
 /** Turns a failed request into a sentence for the user. */
 export function errorMessage(error: unknown): string {
   if (error instanceof HttpErrorResponse) {
-    return (
-      error.error?.detail ?? "Can't reach the server. Check that it's running, then try again."
-    );
+    if (error.error?.detail) {
+      return error.error.detail;
+    }
+    return error.status === 0
+      ? "Can't reach the server. Check that it's running, then try again."
+      : `The server refused this (error ${error.status}). Reload the page, then try again.`;
   }
   return error instanceof Error ? error.message : String(error);
 }

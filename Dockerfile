@@ -13,7 +13,7 @@ COPY pom.xml .
 COPY src src
 COPY --from=web /web/dist/web/browser src/main/resources/static
 # The cache keeps downloaded libraries, so later builds are much faster
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q -Dmaven.test.skip=true package
 
 # 3. What actually runs
 FROM eclipse-temurin:25-jre

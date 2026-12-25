@@ -1,6 +1,6 @@
 name: trackyard
 
-# Ports are open only to this computer (127.0.0.1), because there is no login yet.
+# Ports are open only to this computer (127.0.0.1). Add HTTPS before opening them up.
 services:
   db:
     image: postgres:19

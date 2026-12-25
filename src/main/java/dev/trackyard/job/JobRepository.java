@@ -19,6 +19,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * The queue itself. It uses plain SQL because the locking matters here.
  *
+ * <p>Everything the API calls takes the team and never reaches other teams' jobs.
+ * Workers serve all teams, so their methods don't.
+ *
  * <p>All times come from the database clock, so workers on machines with
  * slightly different clocks still agree.
  */
@@ -47,20 +50,20 @@ public class JobRepository {
     }
 
     /** Adds a job, or returns the existing one if its idempotency key was already used. */
-    public AddResult add(NewJob job) {
+    public AddResult add(UUID teamId, NewJob job) {
         List<Job> added = jdbc.query("""
-                INSERT INTO jobs (type, payload, priority, max_attempts, run_at, idempotency_key)
-                VALUES (?, ?::jsonb, ?, ?, coalesce(?::timestamptz, now()), ?)
+                INSERT INTO jobs (team_id, type, payload, priority, max_attempts, run_at, idempotency_key)
+                VALUES (?, ?, ?::jsonb, ?, ?, coalesce(?::timestamptz, now()), ?)
                 ON CONFLICT (team_id, idempotency_key) DO NOTHING
                 RETURNING *
                 """, JobRepository::toJob,
-                job.type(), job.payload(), job.priority(), job.maxAttempts(),
+                teamId, job.type(), job.payload(), job.priority(), job.maxAttempts(),
                 job.runAt() == null ? null : Timestamp.from(job.runAt()), job.idempotencyKey());
         if (!added.isEmpty()) {
             return new AddResult(added.getFirst(), true);
         }
-        Job existing = jdbc.query("SELECT * FROM jobs WHERE idempotency_key = ?",
-                JobRepository::toJob, job.idempotencyKey()).getFirst();
+        Job existing = jdbc.query("SELECT * FROM jobs WHERE team_id = ? AND idempotency_key = ?",
+                JobRepository::toJob, teamId, job.idempotencyKey()).getFirst();
         return new AddResult(existing, false);
     }
 
@@ -223,46 +226,46 @@ public class JobRepository {
      * Gives a dead job a fresh set of attempts. Empty if the job isn't dead. In
      * a workflow, this also brings back the steps that were cancelled after it.
      */
-    public Optional<Job> revive(UUID id) {
+    public Optional<Job> revive(UUID teamId, UUID id) {
         return transaction.execute(status -> {
-            Optional<Job> revived = resetDead(id);
+            Optional<Job> revived = resetDead(teamId, id);
             revived.map(Job::workflowRunId).ifPresent(this::updateRun);
             return revived;
         });
     }
 
-    private Optional<Job> resetDead(UUID id) {
+    private Optional<Job> resetDead(UUID teamId, UUID id) {
         return jdbc.query("""
                 UPDATE jobs
                 SET status = 'PENDING', attempts = 0, run_at = now(), finished_at = NULL
-                WHERE id = ? AND status = 'DEAD'
+                WHERE id = ? AND team_id = ? AND status = 'DEAD'
                 RETURNING *
-                """, JobRepository::toJob, id).stream().findFirst();
+                """, JobRepository::toJob, id, teamId).stream().findFirst();
     }
 
-    public Optional<Job> find(UUID id) {
-        return jdbc.query("SELECT * FROM jobs WHERE id = ?", JobRepository::toJob, id)
+    public Optional<Job> find(UUID teamId, UUID id) {
+        return jdbc.query("SELECT * FROM jobs WHERE id = ? AND team_id = ?", JobRepository::toJob, id, teamId)
                 .stream().findFirst();
     }
 
     /** Newest jobs first. A null filter matches everything. */
-    public List<Job> list(JobStatus status, String type, int limit) {
+    public List<Job> list(UUID teamId, JobStatus status, String type, int limit) {
         String statusName = status == null ? null : status.name();
         return jdbc.query("""
                 SELECT * FROM jobs
-                WHERE (?::text IS NULL OR status = ?) AND (?::text IS NULL OR type = ?)
+                WHERE team_id = ? AND (?::text IS NULL OR status = ?) AND (?::text IS NULL OR type = ?)
                 ORDER BY created_at DESC
                 LIMIT ?
-                """, JobRepository::toJob, statusName, statusName, type, type, limit);
+                """, JobRepository::toJob, teamId, statusName, statusName, type, type, limit);
     }
 
-    public Map<JobStatus, Long> countByStatus() {
+    public Map<JobStatus, Long> countByStatus(UUID teamId) {
         Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
         for (JobStatus status : JobStatus.values()) {
             counts.put(status, 0L);
         }
-        jdbc.query("SELECT status, count(*) AS total FROM jobs GROUP BY status",
-                (rs, row) -> counts.put(JobStatus.valueOf(rs.getString("status")), rs.getLong("total")));
+        jdbc.query("SELECT status, count(*) AS total FROM jobs WHERE team_id = ? GROUP BY status",
+                (rs, row) -> counts.put(JobStatus.valueOf(rs.getString("status")), rs.getLong("total")), teamId);
         return counts;
     }
 

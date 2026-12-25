@@ -1,9 +1,11 @@
 package dev.trackyard.api;
 
 import com.fasterxml.jackson.annotation.JsonRawValue;
+import dev.trackyard.account.Caller;
 import dev.trackyard.live.ChangeFeed;
 import dev.trackyard.worker.JobHandlers;
 import java.util.List;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ResponseBody;
@@ -33,12 +35,12 @@ public class DashboardController {
     }
 
     @GetMapping("/api/events")
-    public SseEmitter events() {
-        return changes.subscribe();
+    public SseEmitter events(@AuthenticationPrincipal Caller caller) {
+        return changes.subscribe(caller.teamId());
     }
 
     /** The dashboard is one page, so its addresses all open index.html. */
-    @GetMapping({"/jobs", "/workflows", "/workflows/{id}", "/runs/{id}"})
+    @GetMapping({"/login", "/signup", "/team", "/jobs", "/workflows", "/workflows/{id}", "/runs/{id}"})
     public String page() {
         return "forward:/index.html";
     }

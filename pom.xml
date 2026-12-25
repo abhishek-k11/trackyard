@@ -14,7 +14,7 @@
 
     <groupId>dev.trackyard</groupId>
     <artifactId>trackyard</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
     <name>trackyard</name>
     <description>Distributed job engine built on PostgreSQL</description>
 
@@ -42,6 +42,10 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>

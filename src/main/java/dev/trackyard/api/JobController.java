@@ -1,5 +1,6 @@
 package dev.trackyard.api;
 
+import dev.trackyard.account.Caller;
 import dev.trackyard.job.Job;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -52,13 +54,14 @@ public class JobController {
 
     /** 201 for a new job, or 200 with the original job if the idempotency key was already used. */
     @PostMapping("/jobs")
-    public ResponseEntity<Job> add(@Valid @RequestBody JobRequest request) {
+    public ResponseEntity<Job> add(
+            @AuthenticationPrincipal Caller caller, @Valid @RequestBody JobRequest request) {
         if (!handlers.types().contains(request.type())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Unknown job type. Available types: " + handlers.types());
         }
         boolean noPayload = request.payload() == null || request.payload().isNull();
-        JobRepository.AddResult result = jobs.add(new NewJob(
+        JobRepository.AddResult result = jobs.add(caller.teamId(), new NewJob(
                 request.type(),
                 noPayload ? "{}" : request.payload().toString(),
                 request.priority() == null ? 0 : request.priority(),
@@ -70,28 +73,29 @@ public class JobController {
 
     @GetMapping("/jobs")
     public List<Job> list(
+            @AuthenticationPrincipal Caller caller,
             @RequestParam(required = false) JobStatus status,
             @RequestParam(required = false) String type,
             @RequestParam(defaultValue = "50") int limit) {
-        return jobs.list(status, type, Math.clamp(limit, 1, 200));
+        return jobs.list(caller.teamId(), status, type, Math.clamp(limit, 1, 200));
     }
 
     @GetMapping("/jobs/{id}")
-    public Job get(@PathVariable UUID id) {
-        return jobs.find(id).orElseThrow(() -> notFound(id));
+    public Job get(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return jobs.find(caller.teamId(), id).orElseThrow(() -> notFound(id));
     }
 
     /** Runs a dead job again with a fresh set of attempts. */
     @PostMapping("/jobs/{id}/retry")
-    public Job retry(@PathVariable UUID id) {
-        return jobs.revive(id).orElseThrow(() -> jobs.find(id).isEmpty()
+    public Job retry(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return jobs.revive(caller.teamId(), id).orElseThrow(() -> jobs.find(caller.teamId(), id).isEmpty()
                 ? notFound(id)
                 : new ResponseStatusException(HttpStatus.CONFLICT, "Only DEAD jobs can be retried"));
     }
 
     @GetMapping("/stats")
-    public Map<JobStatus, Long> stats() {
-        return jobs.countByStatus();
+    public Map<JobStatus, Long> stats(@AuthenticationPrincipal Caller caller) {
+        return jobs.countByStatus(caller.teamId());
     }
 
     private static ResponseStatusException notFound(UUID id) {

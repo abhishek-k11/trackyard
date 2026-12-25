@@ -33,12 +33,12 @@ public class WorkflowRepository {
     }
 
     /** Empty if the name is already taken. */
-    public Optional<Workflow> create(String name, List<Step> steps) {
+    public Optional<Workflow> create(UUID teamId, String name, List<Step> steps) {
         return jdbc.query("""
-                INSERT INTO workflows (name, steps) VALUES (?, ?::jsonb)
+                INSERT INTO workflows (team_id, name, steps) VALUES (?, ?, ?::jsonb)
                 ON CONFLICT (team_id, name) DO NOTHING
                 RETURNING *
-                """, this::toWorkflow, name, json.writeValueAsString(steps)).stream().findFirst();
+                """, this::toWorkflow, teamId, name, json.writeValueAsString(steps)).stream().findFirst();
     }
 
     /**
@@ -46,17 +46,19 @@ public class WorkflowRepository {
      *
      * @throws org.springframework.dao.DuplicateKeyException if another workflow has this name
      */
-    public Optional<Workflow> update(UUID id, String name, List<Step> steps) {
-        return jdbc.query("UPDATE workflows SET name = ?, steps = ?::jsonb WHERE id = ? RETURNING *",
-                this::toWorkflow, name, json.writeValueAsString(steps), id).stream().findFirst();
+    public Optional<Workflow> update(UUID teamId, UUID id, String name, List<Step> steps) {
+        return jdbc.query(
+                "UPDATE workflows SET name = ?, steps = ?::jsonb WHERE id = ? AND team_id = ? RETURNING *",
+                this::toWorkflow, name, json.writeValueAsString(steps), id, teamId).stream().findFirst();
     }
 
-    public Optional<Workflow> find(UUID id) {
-        return jdbc.query("SELECT * FROM workflows WHERE id = ?", this::toWorkflow, id).stream().findFirst();
+    public Optional<Workflow> find(UUID teamId, UUID id) {
+        return jdbc.query("SELECT * FROM workflows WHERE id = ? AND team_id = ?", this::toWorkflow, id, teamId)
+                .stream().findFirst();
     }
 
-    public List<Workflow> list() {
-        return jdbc.query("SELECT * FROM workflows ORDER BY name LIMIT 200", this::toWorkflow);
+    public List<Workflow> list(UUID teamId) {
+        return jdbc.query("SELECT * FROM workflows WHERE team_id = ? ORDER BY name LIMIT 200", this::toWorkflow, teamId);
     }
 
     /**
@@ -69,9 +71,10 @@ public class WorkflowRepository {
                     "INSERT INTO workflow_runs (workflow_id) VALUES (?) RETURNING id", UUID.class, workflow.id());
             for (Step step : workflow.steps()) {
                 jdbc.update("""
-                        INSERT INTO jobs (workflow_run_id, step_name, type, payload, max_attempts, status)
-                        VALUES (?, ?, ?, ?::jsonb, ?, 'BLOCKED')
-                        """, runId, step.name(), step.type(), step.payloadJson(), step.maxAttempts());
+                        INSERT INTO jobs (team_id, workflow_run_id, step_name, type, payload, max_attempts, status)
+                        SELECT team_id, ?, ?, ?, ?::jsonb, ?, 'BLOCKED' FROM workflows WHERE id = ?
+                        """, runId, step.name(), step.type(), step.payloadJson(), step.maxAttempts(),
+                        workflow.id());
             }
             for (Step step : workflow.steps()) {
                 for (String parent : step.dependsOn()) {
@@ -88,7 +91,7 @@ public class WorkflowRepository {
         });
     }
 
-    public Optional<WorkflowRun> findRun(UUID runId) {
+    public Optional<WorkflowRun> findRun(UUID teamId, UUID runId) {
         List<StepRun> steps = jdbc.query("""
                 SELECT job.*, ARRAY(
                     SELECT parent.step_name
@@ -96,17 +99,23 @@ public class WorkflowRepository {
                     WHERE d.job_id = job.id
                     ORDER BY parent.step_name) AS parents
                 FROM jobs job
-                WHERE workflow_run_id = ?
+                WHERE workflow_run_id = ? AND team_id = ?
                 ORDER BY started_at NULLS LAST, step_name
-                """, WorkflowRepository::toStepRun, runId);
-        return jdbc.query("SELECT * FROM workflow_runs WHERE id = ?", (rs, row) -> toRun(rs, steps), runId)
+                """, WorkflowRepository::toStepRun, runId, teamId);
+        return jdbc.query("""
+                SELECT run.* FROM workflow_runs run JOIN workflows w ON w.id = run.workflow_id
+                WHERE run.id = ? AND w.team_id = ?
+                """, (rs, row) -> toRun(rs, steps), runId, teamId)
                 .stream().findFirst();
     }
 
     /** Newest runs first, without their steps. */
-    public List<WorkflowRun> listRuns(UUID workflowId) {
-        return jdbc.query("SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT 50",
-                (rs, row) -> toRun(rs, List.of()), workflowId);
+    public List<WorkflowRun> listRuns(UUID teamId, UUID workflowId) {
+        return jdbc.query("""
+                SELECT run.* FROM workflow_runs run JOIN workflows w ON w.id = run.workflow_id
+                WHERE w.id = ? AND w.team_id = ?
+                ORDER BY run.created_at DESC LIMIT 50
+                """, (rs, row) -> toRun(rs, List.of()), workflowId, teamId);
     }
 
     private Workflow toWorkflow(ResultSet rs, int row) throws SQLException {

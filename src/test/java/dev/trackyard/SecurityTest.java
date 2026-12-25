@@ -1,0 +1,178 @@
+package dev.trackyard;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.CookieManager;
+import java.net.HttpCookie;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** Starts the whole app and talks to it like a browser and like an app with an API key. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class SecurityTest {
+
+    private static final PostgreSQLContainer POSTGRES = TestDatabase.start();
+    private static int people;
+
+    @Value("${local.server.port}")
+    private int port;
+    private Browser ann;
+    private Browser bob;
+
+    @DynamicPropertySource
+    static void useTestDatabase(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+    }
+
+    @BeforeEach
+    void signUpTwoTeams() throws Exception {
+        ann = new Browser();
+        bob = new Browser();
+        ann.signUp();
+        bob.signUp();
+    }
+
+    @Test
+    void strangersOnlyGetThePageItself() throws Exception {
+        Browser stranger = new Browser();
+        for (String path : new String[] {"/api/jobs", "/api/stats", "/api/workflows", "/api/team", "/api/events"}) {
+            assertEquals(401, stranger.get(path).statusCode(), path);
+        }
+        assertEquals(204, stranger.get("/api/auth/me").statusCode());
+        assertEquals(401, stranger.post("/api/jobs", "{\"type\":\"demo.sleep\"}").statusCode());
+        assertEquals(200, stranger.get("/actuator/health").statusCode());
+    }
+
+    @Test
+    void anotherTeamsJobLooksLikeItDoesNotExist() throws Exception {
+        HttpResponse<String> added = ann.post("/api/jobs", "{\"type\":\"demo.sleep\",\"payload\":{\"seconds\":0}}");
+        assertEquals(201, added.statusCode());
+        String path = "/api/jobs/" + field(added, "id");
+        assertEquals(200, ann.get(path).statusCode());
+        assertEquals(404, bob.get(path).statusCode());
+        assertEquals(404, bob.post(path + "/retry", "").statusCode());
+        assertEquals("[]", bob.get("/api/jobs").body());
+    }
+
+    @Test
+    void changesWithoutTheCsrfTokenAreRefused() throws Exception {
+        ann.sendCsrf = false; // what a request from another website looks like
+        assertEquals(403, ann.post("/api/jobs", "{\"type\":\"demo.sleep\"}").statusCode());
+    }
+
+    @Test
+    void csrfTokenStaysTheSameWhileLoggedIn() throws Exception {
+        ann.get("/api/jobs");
+        String before = ann.cookie("XSRF-TOKEN").getValue();
+        for (int i = 0; i < 3; i++) {
+            ann.get("/api/jobs");
+            assertEquals(201, ann.post("/api/jobs", "{\"type\":\"demo.sleep\",\"payload\":{\"seconds\":0}}").statusCode());
+        }
+        // If it changed, requests that overlap would refuse each other
+        assertEquals(before, ann.cookie("XSRF-TOKEN").getValue());
+    }
+
+    @Test
+    void apiKeyCanSendJobsButNotManageTheTeam() throws Exception {
+        HttpResponse<String> created = ann.post("/api/team/keys", "{\"name\":\"my app\"}");
+        assertEquals(201, created.statusCode());
+        Browser app = new Browser();
+        app.apiKey = field(created, "secret");
+        assertEquals(201, app.post("/api/jobs", "{\"type\":\"demo.sleep\"}").statusCode());
+        assertEquals(403, app.get("/api/team").statusCode());
+        assertEquals(403, app.post("/api/team/keys", "{\"name\":\"more\"}").statusCode());
+        app.apiKey = "ty_wrong";
+        assertEquals(401, app.get("/api/jobs").statusCode());
+    }
+
+    @Test
+    void membersCannotManageTheTeam() throws Exception {
+        String invite = field(ann.post("/api/team/invites", ""), "token");
+        Browser member = new Browser();
+        assertEquals(201, member.signUp(invite).statusCode());
+        assertEquals(200, member.get("/api/team").statusCode());
+        assertEquals(403, member.post("/api/team/keys", "{\"name\":\"x\"}").statusCode());
+        assertEquals(403, member.post("/api/team/invites", "").statusCode());
+    }
+
+    @Test
+    void loggingOutEndsTheSession() throws Exception {
+        assertEquals(200, ann.get("/api/jobs").statusCode());
+        HttpCookie session = ann.cookie("session");
+        assertTrue(session.isHttpOnly());
+        assertEquals(204, ann.post("/api/auth/logout", "").statusCode());
+        ann.cookies.getCookieStore().add(ann.uri("/"), session); // a stolen copy must not work either
+        assertEquals(401, ann.get("/api/jobs").statusCode());
+    }
+
+    private static String field(HttpResponse<String> response, String name) {
+        Matcher matcher = Pattern.compile("\"" + name + "\"\\s*:\\s*\"([^\"]+)\"").matcher(response.body());
+        assertTrue(matcher.find(), response.statusCode() + " " + response.body());
+        return matcher.group(1);
+    }
+
+    /** Keeps cookies and sends the CSRF token back, like the dashboard does. */
+    private class Browser {
+
+        private final CookieManager cookies = new CookieManager();
+        private final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies).build();
+        private boolean sendCsrf = true;
+        private String apiKey;
+
+        void signUp() throws Exception {
+            assertEquals(201, signUp(null).statusCode());
+        }
+
+        HttpResponse<String> signUp(String invite) throws Exception {
+            String team = invite == null ? "\"teamName\":\"Team\"" : "\"invite\":\"" + invite + "\"";
+            return post("/api/auth/signup", "{\"email\":\"person" + people++
+                    + "@example.com\",\"password\":\"correct horse battery\"," + team + "}");
+        }
+
+        HttpResponse<String> get(String path) throws Exception {
+            return send(HttpRequest.newBuilder(uri(path)).GET());
+        }
+
+        HttpResponse<String> post(String path, String body) throws Exception {
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json");
+            if (sendCsrf && apiKey == null) {
+                get("/api/auth/me"); // sets the cookie
+                request.header("X-XSRF-TOKEN", cookie("XSRF-TOKEN").getValue());
+            }
+            return send(request);
+        }
+
+        HttpCookie cookie(String name) {
+            return cookies.getCookieStore().getCookies().stream()
+                    .filter(cookie -> cookie.getName().equals(name)).findFirst().orElseThrow();
+        }
+
+        URI uri(String path) {
+            return URI.create("http://localhost:" + port + path);
+        }
+
+        private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
+            if (apiKey != null) {
+                request.header("Authorization", "Bearer " + apiKey);
+            }
+            return client.send(request.build(), BodyHandlers.ofString());
+        }
+    }
+}
