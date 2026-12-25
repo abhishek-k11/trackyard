@@ -8,7 +8,11 @@ Jobs can run alone or as steps of a workflow, in order or side by side. The queu
 
 A web dashboard shows everything live, and has a visual builder where you draw workflows like a transit map.
 
-[![Watch the demo: a worker is killed, and the job survives](docs/thumbnail.png)](docs/demo.mp4)
+
+
+https://github.com/user-attachments/assets/ea134279-506a-4318-ac60-06de5784053a
+
+
 
 The demo takes one minute and has no sound. A real worker process is killed, and only the waiting is sped up.
 
