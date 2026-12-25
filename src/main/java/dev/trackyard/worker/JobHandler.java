@@ -25,6 +25,9 @@ public interface JobHandler {
      *
      * <p>The thread is interrupted when the job runs too long or the worker
      * shuts down, so long loops should check for that.
+     *
+     * @return anything that can be written as JSON, or null. Later steps of a
+     *         workflow can use it (see StepInputs)
      */
-    void run(Job job) throws Exception;
+    Object run(Job job) throws Exception;
 }

@@ -7,10 +7,25 @@ import { Live } from './live';
   selector: 'app-root',
   imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
-    <header class="border-rule border-b bg-white">
+    <header class="border-rule border-b bg-surface">
       <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-8 gap-y-1 px-4 py-3">
-        <a routerLink="/jobs" class="flex items-center gap-2 text-xl font-extrabold tracking-tight">
-          <img src="favicon.svg" alt="" width="28" height="28" />
+        <a
+          [routerLink]="auth.user() ? '/jobs' : '/'"
+          class="flex items-center gap-2 text-xl font-extrabold tracking-tight"
+        >
+          <svg aria-hidden="true" viewBox="0 0 32 32" width="28" height="28" stroke-width="3">
+            <path
+              d="M4 9h9c6 0 6 14 12 14h3"
+              fill="none"
+              stroke="var(--color-route)"
+              stroke-width="5"
+              stroke-linecap="round"
+            />
+            <g fill="var(--color-surface)" stroke="var(--color-ink)">
+              <circle cx="8" cy="9" r="5" />
+              <circle cx="25" cy="23" r="5" />
+            </g>
+          </svg>
           <span class="pt-1">Trackyard</span>
         </a>
         @if (auth.user(); as user) {
@@ -38,7 +53,7 @@ import { Live } from './live';
       </div>
     </header>
     @if (auth.user()?.demo) {
-      <p class="border-rule border-b bg-white px-4 py-2 text-center">
+      <p class="border-rule border-b bg-surface px-4 py-2 text-center">
         This demo is yours alone. Change anything you like, it is deleted after a day.
       </p>
     }

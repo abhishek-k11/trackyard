@@ -1,12 +1,15 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { Api, Workflow } from '../api';
+import { Api, Workflow, WorkflowRun } from '../api';
+import { when } from '../format';
 import { COLUMN, Edge, ROW, layout } from '../graph/layout';
 import { errorMessage, liveData } from '../live';
+import { describeSchedule } from '../schedule';
+import { StatusBadge } from '../status-badge';
 
 @Component({
   selector: 'app-workflows',
-  imports: [RouterLink],
+  imports: [RouterLink, StatusBadge],
   template: `
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1>Workflows</h1>
@@ -16,7 +19,7 @@ import { errorMessage, liveData } from '../live';
       <p role="alert" class="problem mt-4">{{ text }}</p>
     }
     @if (rows().length) {
-      <ul class="border-rule mt-6 rounded-lg border bg-white">
+      <ul class="border-rule mt-6 rounded-lg border bg-surface">
         @for (row of rows(); track row.workflow.id) {
           <li
             class="border-rule grid items-center gap-x-6 gap-y-3 border-b p-4 last:border-0 sm:grid-cols-[14rem_1fr_auto]"
@@ -36,7 +39,7 @@ import { errorMessage, liveData } from '../live';
                   [attr.cx]="stop.x"
                   [attr.cy]="stop.y"
                   r="26"
-                  fill="white"
+                  fill="var(--color-surface)"
                   stroke="var(--color-ink)"
                   stroke-width="15"
                 />
@@ -51,6 +54,21 @@ import { errorMessage, liveData } from '../live';
               <p class="text-soft">
                 {{ row.stops.length === 1 ? '1 step' : row.stops.length + ' steps' }}
               </p>
+              @if (row.workflow.schedule; as schedule) {
+                <p>
+                  {{ describe(schedule) }}.
+                  <span class="text-soft">Next: {{ when(row.workflow.nextRunAt) }}</span>
+                </p>
+              }
+              @if (latest().get(row.workflow.id); as run) {
+                <a
+                  class="hover:text-route mt-1 inline-flex flex-wrap items-center gap-x-3"
+                  [routerLink]="['/runs', run.id]"
+                >
+                  <app-status [status]="run.status" />
+                  <span class="text-soft pt-0.5">Last run {{ when(run.createdAt) }}</span>
+                </a>
+              }
             </div>
             <div class="flex gap-2">
               <a class="button" [routerLink]="['/workflows', row.workflow.id]">Edit</a>
@@ -60,7 +78,7 @@ import { errorMessage, liveData } from '../live';
         }
       </ul>
     } @else if (workflows.value()) {
-      <div class="border-rule mt-6 rounded-lg border bg-white px-4 py-10 text-center">
+      <div class="border-rule mt-6 rounded-lg border bg-surface px-4 py-10 text-center">
         <p>A workflow runs several jobs in the order you draw.</p>
         <a routerLink="/workflows/new" class="button mt-4">Draw your first workflow</a>
       </div>
@@ -73,6 +91,12 @@ export class WorkflowsPage {
 
   protected readonly problem = signal<string | undefined>(undefined);
   protected readonly workflows = liveData<Workflow[]>(() => '/api/workflows');
+  private readonly runs = liveData<WorkflowRun[]>(() => '/api/runs/latest');
+  protected readonly latest = computed(
+    () => new Map(this.runs.value()?.map((run) => [run.workflowId, run])),
+  );
+  protected readonly describe = describeSchedule;
+  protected readonly when = when;
   protected readonly rows = computed(() => (this.workflows.value() ?? []).map(thumbnail));
 
   protected async run(workflow: Workflow): Promise<void> {

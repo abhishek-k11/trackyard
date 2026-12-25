@@ -76,20 +76,26 @@ public class JobRepository {
      * <p>FOR UPDATE locks the chosen rows, and SKIP LOCKED makes other workers
      * step over them instead of waiting. That is what stops two workers from
      * taking the same job.
+     *
+     * <p>MATERIALIZED makes PostgreSQL choose the jobs only once. With a plain
+     * subquery it is free to repeat the choice while it updates, and then a
+     * worker sometimes got more jobs than it has room for.
      */
     public List<Job> claim(String workerId, int limit) {
         List<Job> claimed = jdbc.query("""
-                UPDATE jobs
-                SET status = 'RUNNING', attempts = attempts + 1, locked_by = ?,
-                    heartbeat_at = now(), started_at = now()
-                WHERE id IN (
+                WITH chosen AS MATERIALIZED (
                     SELECT id FROM jobs
                     WHERE status = 'PENDING' AND run_at <= now()
                     ORDER BY priority DESC, run_at
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED)
-                RETURNING *
-                """, JobRepository::toJob, workerId, limit);
+                UPDATE jobs
+                SET status = 'RUNNING', attempts = attempts + 1, locked_by = ?,
+                    heartbeat_at = now(), started_at = now()
+                FROM chosen
+                WHERE jobs.id = chosen.id
+                RETURNING jobs.*
+                """, JobRepository::toJob, limit, workerId);
         claimed.forEach(job -> news.changed(job.teamId()));
         return claimed;
     }
@@ -100,12 +106,13 @@ public class JobRepository {
                 job.id(), job.lockedBy(), job.attempts()) == 1;
     }
 
-    public boolean complete(Job job) {
+    /** @param result what the job returned, as JSON */
+    public boolean complete(Job job, String result) {
         return finish(job, () -> jdbc.update("""
                 UPDATE jobs
                 SET status = 'COMPLETED', finished_at = now(), locked_by = NULL,
-                    heartbeat_at = NULL, last_error = NULL
-                """ + STILL_MINE, job.id(), job.lockedBy(), job.attempts()));
+                    heartbeat_at = NULL, last_error = NULL, result = ?::jsonb
+                """ + STILL_MINE, result, job.id(), job.lockedBy(), job.attempts()));
     }
 
     /** Queues the job to run again after the delay. */
@@ -140,6 +147,7 @@ public class JobRepository {
             return saved;
         }
         boolean saved = transaction.execute(status -> {
+            lockRun(job.workflowRunId());
             boolean updated = save.getAsInt() == 1;
             if (updated) {
                 updateRun(job.workflowRunId());
@@ -154,12 +162,9 @@ public class JobRepository {
      * Works out what a workflow run should do next, from the state of its steps:
      * which steps can start, which never will, and whether the run is over.
      *
-     * <p>Call it inside a transaction. Locking the run first makes steps that
-     * finish at the same moment take turns. Without that, two parents could each
-     * think the other is still running, and the step after them would never start.
+     * <p>Call it inside a transaction, after lockRun.
      */
     public void updateRun(UUID runId) {
-        jdbc.queryForObject("SELECT id FROM workflow_runs WHERE id = ? FOR UPDATE", UUID.class, runId);
         jdbc.update("""
                 WITH RECURSIVE after_dead AS (
                     SELECT d.job_id
@@ -189,6 +194,18 @@ public class JobRepository {
                 """, runId, runId);
     }
 
+    /**
+     * Makes everyone who changes this run take turns. Without that, two parents
+     * that finish at the same moment could each think the other is still running,
+     * and the step after them would never start.
+     *
+     * <p>Always lock the run before its jobs. A fixed order means two
+     * transactions can never wait for each other.
+     */
+    public void lockRun(UUID runId) {
+        jdbc.queryForList("SELECT id FROM workflow_runs WHERE id = ? FOR UPDATE", runId);
+    }
+
     /** Hands a job back because this worker is shutting down. It doesn't count as an attempt. */
     public boolean release(Job job) {
         boolean saved = jdbc.update("""
@@ -213,7 +230,6 @@ public class JobRepository {
                     .map(Job::workflowRunId)
                     .filter(Objects::nonNull)
                     .distinct()
-                    .sorted() // always lock runs in the same order, so two workers can't deadlock
                     .forEach(this::updateRun);
             return taken;
         });
@@ -222,6 +238,14 @@ public class JobRepository {
     }
 
     private List<Job> takeBackAbandoned(Duration silentFor) {
+        // Runs that someone else is changing right now are left for the next round
+        String[] runs = jdbc.queryForList("""
+                SELECT id::text FROM workflow_runs
+                WHERE id IN (
+                    SELECT workflow_run_id FROM jobs
+                    WHERE status = 'RUNNING' AND heartbeat_at < now() - ? * interval '1 millisecond')
+                FOR UPDATE SKIP LOCKED
+                """, String.class, silentFor.toMillis()).toArray(String[]::new);
         return jdbc.query("""
                 UPDATE jobs
                 SET status = CASE WHEN attempts >= max_attempts THEN 'DEAD' ELSE 'PENDING' END,
@@ -232,9 +256,10 @@ public class JobRepository {
                 WHERE id IN (
                     SELECT id FROM jobs
                     WHERE status = 'RUNNING' AND heartbeat_at < now() - ? * interval '1 millisecond'
+                      AND (workflow_run_id IS NULL OR workflow_run_id = ANY (?::uuid[]))
                     FOR UPDATE SKIP LOCKED)
                 RETURNING *
-                """, JobRepository::toJob, silentFor.toMillis());
+                """, JobRepository::toJob, silentFor.toMillis(), "{" + String.join(",", runs) + "}");
     }
 
     /**
@@ -243,6 +268,7 @@ public class JobRepository {
      */
     public Optional<Job> revive(UUID teamId, UUID id) {
         Optional<Job> revived = transaction.execute(status -> {
+            find(teamId, id).map(Job::workflowRunId).ifPresent(this::lockRun);
             Optional<Job> reset = resetDead(teamId, id);
             reset.map(Job::workflowRunId).ifPresent(this::updateRun);
             return reset;
@@ -260,20 +286,36 @@ public class JobRepository {
                 """, JobRepository::toJob, id, teamId).stream().findFirst();
     }
 
+    /**
+     * Stops a job that isn't finished. If it is running, its worker notices at
+     * the next heartbeat. Empty if there is nothing to cancel, or if the job is
+     * a workflow step, because then the whole run has to be cancelled.
+     */
+    public Optional<Job> cancel(UUID teamId, UUID id) {
+        Optional<Job> cancelled = jdbc.query("""
+                UPDATE jobs
+                SET status = 'CANCELLED', finished_at = now(), locked_by = NULL, heartbeat_at = NULL
+                WHERE id = ? AND team_id = ? AND workflow_run_id IS NULL AND status IN ('PENDING', 'RUNNING')
+                RETURNING *
+                """, JobRepository::toJob, id, teamId).stream().findFirst();
+        news.changed(teamId);
+        return cancelled;
+    }
+
     public Optional<Job> find(UUID teamId, UUID id) {
         return jdbc.query("SELECT * FROM jobs WHERE id = ? AND team_id = ?", JobRepository::toJob, id, teamId)
                 .stream().findFirst();
     }
 
-    /** Newest jobs first. A null filter matches everything. */
+    /** Newest jobs first, without their results, which can be large. A null filter matches everything. */
     public List<Job> list(UUID teamId, JobStatus status, String type, int limit) {
         String statusName = status == null ? null : status.name();
         return jdbc.query("""
-                SELECT * FROM jobs
+                SELECT *, NULL AS no_result FROM jobs
                 WHERE team_id = ? AND (?::text IS NULL OR status = ?) AND (?::text IS NULL OR type = ?)
                 ORDER BY created_at DESC
                 LIMIT ?
-                """, JobRepository::toJob, teamId, statusName, statusName, type, type, limit);
+                """, (rs, row) -> toJob(rs, "no_result"), teamId, statusName, statusName, type, type, limit);
     }
 
     public Map<JobStatus, Long> countByStatus(UUID teamId) {
@@ -293,6 +335,10 @@ public class JobRepository {
     }
 
     private static Job toJob(ResultSet rs, int row) throws SQLException {
+        return toJob(rs, "result");
+    }
+
+    private static Job toJob(ResultSet rs, String resultColumn) throws SQLException {
         return new Job(
                 rs.getObject("id", UUID.class),
                 rs.getString("type"),
@@ -304,6 +350,7 @@ public class JobRepository {
                 instant(rs, "run_at"),
                 rs.getString("idempotency_key"),
                 rs.getString("locked_by"),
+                rs.getString(resultColumn),
                 rs.getString("last_error"),
                 instant(rs, "created_at"),
                 instant(rs, "started_at"),

@@ -20,9 +20,13 @@ services:
   api:
     build: .
     image: trackyard
-    environment: &app
-      DB_URL: jdbc:postgresql://db:5432/trackyard
+    environment:
+      <<: &app
+        DB_URL: jdbc:postgresql://db:5432/trackyard
       TRACKYARD_WORKER_ENABLED: "false"
+      # Optional, for AI help with failed jobs. Put the key in a file named .env
+      TRACKYARD_AI_KEY: ${TRACKYARD_AI_KEY:-}
+      TRACKYARD_AI_MODEL: ${TRACKYARD_AI_MODEL:-claude-haiku-5-5}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:

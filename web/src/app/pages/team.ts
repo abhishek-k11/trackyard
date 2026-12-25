@@ -45,7 +45,7 @@ interface Team {
           }
         </div>
         @if (inviteLink(); as link) {
-          <div class="border-route mt-3 border-l-4 bg-white p-4">
+          <div class="border-route mt-3 border-l-4 bg-surface p-4">
             <label>
               Send this link to one person
               <input class="field" readonly [value]="link" #linkBox (focus)="linkBox.select()" />
@@ -56,7 +56,7 @@ interface Team {
             </button>
           </div>
         }
-        <ul class="border-rule mt-3 rounded-lg border bg-white">
+        <ul class="border-rule mt-3 rounded-lg border bg-surface">
           @for (member of current.members; track member.id) {
             <li
               class="border-rule flex min-h-14 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 last:border-0"
@@ -99,7 +99,7 @@ interface Team {
           <code class="text-sm">Authorization: Bearer your-key</code>.
         </p>
         @if (newKey(); as secret) {
-          <div class="border-route mt-3 border-l-4 bg-white p-4">
+          <div class="border-route mt-3 border-l-4 bg-surface p-4">
             <label>
               Copy your new key now. It won't be shown again.
               <input class="field" readonly [value]="secret" #keyBox (focus)="keyBox.select()" />
@@ -124,7 +124,7 @@ interface Team {
             <button class="button">Create key</button>
           </form>
         }
-        <ul class="border-rule mt-3 rounded-lg border bg-white">
+        <ul class="border-rule mt-3 rounded-lg border bg-surface">
           @for (key of current.apiKeys; track key.id) {
             <li
               class="border-rule flex min-h-14 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 last:border-0"
@@ -162,6 +162,55 @@ interface Team {
           }
         </ul>
       </section>
+
+      @if (!auth.user()?.demo) {
+        <section class="mt-8">
+          <h2>Your password</h2>
+          <form
+            class="mt-3 flex flex-wrap items-end gap-3"
+            (submit)="changePassword($event, currentPassword, newPassword)"
+          >
+            <!-- Tells password managers which login this is -->
+            <input
+              type="text"
+              name="username"
+              autocomplete="username"
+              hidden
+              [value]="auth.user()?.email"
+            />
+            <label class="min-w-60 flex-1 sm:max-w-xs">
+              Current password
+              <input
+                class="field"
+                type="password"
+                autocomplete="current-password"
+                required
+                #currentPassword
+              />
+            </label>
+            <label class="min-w-60 flex-1 sm:max-w-xs">
+              New password (at least 10 characters)
+              <input
+                class="field"
+                type="password"
+                autocomplete="new-password"
+                required
+                minlength="10"
+                #newPassword
+              />
+            </label>
+            <button class="button">Change password</button>
+          </form>
+          @if (passwordProblem(); as text) {
+            <p role="alert" class="problem mt-3">{{ text }}</p>
+          }
+          @if (passwordChanged()) {
+            <p role="status" class="mt-3">
+              Your password is changed. Other browsers you used are logged out.
+            </p>
+          }
+        </section>
+      }
     } @else if (!problem()) {
       <p class="text-soft mt-6">Loading team…</p>
     }
@@ -180,6 +229,9 @@ export class TeamPage {
   protected readonly copied = signal<string | undefined>(undefined);
   /** The member or key that is about to be removed. */
   protected readonly confirming = signal<string | undefined>(undefined);
+
+  protected readonly passwordProblem = signal<string | undefined>(undefined);
+  protected readonly passwordChanged = signal(false);
 
   constructor() {
     void this.attempt(async () => {});
@@ -215,6 +267,23 @@ export class TeamPage {
       await this.send(this.http.delete(`/api/team/keys/${key.id}`));
       this.newKey.set(undefined);
     });
+  }
+
+  protected async changePassword(
+    event: Event,
+    current: HTMLInputElement,
+    next: HTMLInputElement,
+  ): Promise<void> {
+    event.preventDefault();
+    this.passwordProblem.set(undefined);
+    this.passwordChanged.set(false);
+    try {
+      await this.auth.changePassword(current.value, next.value);
+      current.value = next.value = '';
+      this.passwordChanged.set(true);
+    } catch (error) {
+      this.passwordProblem.set(errorMessage(error));
+    }
   }
 
   protected async copy(text: string): Promise<void> {

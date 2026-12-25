@@ -6,10 +6,11 @@ import { Graph, GraphStep } from '../graph/graph';
 import { Edge, layout } from '../graph/layout';
 import { errorMessage, liveData } from '../live';
 import { StatusBadge } from '../status-badge';
+import { RunSteps } from './run-steps';
 
 @Component({
   selector: 'app-run',
-  imports: [Graph, StatusBadge, RouterLink],
+  imports: [Graph, RunSteps, StatusBadge, RouterLink],
   template: `
     @if (problem() ?? run.error(); as text) {
       <p role="alert" class="problem mb-4">{{ text }}</p>
@@ -18,8 +19,11 @@ import { StatusBadge } from '../status-badge';
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
         <h1 class="break-words">{{ workflow()?.name ?? 'Run' }}</h1>
         <app-status [status]="current.status" class="text-lg" />
-        <div class="ml-auto flex gap-2">
+        <div class="ml-auto flex flex-wrap gap-2">
           <a class="button" [routerLink]="['/workflows', current.workflowId]">Edit workflow</a>
+          @if (current.status === 'RUNNING') {
+            <button type="button" class="button" (click)="cancel(current)">Cancel run</button>
+          }
           <button type="button" class="button primary" (click)="again(current)">Run again</button>
         </div>
       </div>
@@ -30,23 +34,7 @@ import { StatusBadge } from '../status-badge';
       <app-graph class="mt-5 h-96" [steps]="graph().steps" [edges]="graph().edges" />
 
       <h2 class="mt-6 mb-2">Steps</h2>
-      <ul class="border-rule rounded-lg border bg-white">
-        @for (step of current.steps; track step.jobId) {
-          <li
-            class="border-rule flex flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-3 last:border-0"
-          >
-            <app-status [status]="step.status" class="w-28" />
-            <strong class="pt-0.5">{{ step.name }}</strong>
-            <span class="text-soft pt-0.5">{{ note(step) }}</span>
-            @if (step.status === 'DEAD') {
-              <button type="button" class="button ml-auto" (click)="retry(step)">Retry step</button>
-            }
-            @if (step.lastError) {
-              <p class="w-full break-words">{{ step.lastError }}</p>
-            }
-          </li>
-        }
-      </ul>
+      <app-run-steps [run]="current" (retry)="retry($event)" />
     } @else if (!run.error()) {
       <p class="text-soft">Loading run…</p>
     }
@@ -89,19 +77,16 @@ export class RunPage {
   });
 
   protected timing(run: WorkflowRun): string {
-    const started = `Started ${when(run.createdAt)}`;
+    const started = `Started ${run.scheduled ? 'on schedule' : 'by hand'}, ${when(run.createdAt)}`;
     return run.finishedAt ? `${started}, took ${duration(run.createdAt, run.finishedAt)}` : started;
-  }
-
-  protected note(step: StepRun): string {
-    const done = step.status === 'COMPLETED' || step.status === 'DEAD';
-    const time = done ? duration(step.startedAt, step.finishedAt) : '';
-    const attempts = step.attempts > 1 ? `${step.attempts} attempts` : '';
-    return [time, attempts].filter(Boolean).join(', ');
   }
 
   protected retry(step: StepRun): Promise<void> {
     return this.attempt(() => this.api.retryJob(step.jobId));
+  }
+
+  protected cancel(run: WorkflowRun): Promise<void> {
+    return this.attempt(() => this.api.cancelRun(run.id));
   }
 
   protected again(run: WorkflowRun): Promise<void> {

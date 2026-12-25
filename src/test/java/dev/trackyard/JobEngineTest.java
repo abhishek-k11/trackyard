@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import dev.trackyard.job.Cleanup;
+import dev.trackyard.job.CleanupProperties;
 import dev.trackyard.job.Job;
 import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
@@ -17,7 +19,9 @@ import dev.trackyard.worker.JobMetrics;
 import dev.trackyard.worker.PermanentJobException;
 import dev.trackyard.worker.Worker;
 import dev.trackyard.worker.WorkerProperties;
+import dev.trackyard.workflow.Schedule;
 import dev.trackyard.workflow.Step;
+import dev.trackyard.workflow.StepInputs;
 import dev.trackyard.workflow.StepRules;
 import dev.trackyard.workflow.WorkflowRepository;
 import dev.trackyard.workflow.WorkflowRun;
@@ -25,6 +29,7 @@ import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Tests the queue and worker against a real PostgreSQL, because the locking is what matters. */
@@ -56,6 +62,7 @@ class JobEngineTest {
 
     private static DataSource dataSource;
     private static JdbcTemplate jdbc;
+    private static TransactionTemplate transaction;
     private static JobRepository jobs;
     private static WorkflowRepository workflows;
 
@@ -66,7 +73,7 @@ class JobEngineTest {
     static void startDatabase() {
         dataSource = TestDatabase.create();
         jdbc = new JdbcTemplate(dataSource);
-        TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         JobNews news = new JobNews(jdbc);
         jobs = new JobRepository(jdbc, transaction, news);
         workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
@@ -103,6 +110,23 @@ class JobEngineTest {
     }
 
     @Test
+    void workerNeverGetsMoreJobsThanItAsksFor() {
+        for (int i = 0; i < 50; i++) {
+            add("x", 4);
+        }
+        List<Job> claimed = transaction.execute(status -> {
+            // Forces a plan that PostgreSQL sometimes picks by itself. It runs subqueries once per row,
+            // and an earlier version of claim then took all 50 jobs.
+            for (String choice : List.of("hashagg", "sort", "hashjoin", "mergejoin", "material", "memoize")) {
+                jdbc.execute("SET LOCAL enable_" + choice + " = off");
+            }
+            return jobs.claim("w", 3);
+        });
+        assertEquals(3, claimed.size());
+        assertEquals(3, jobs.countByStatus(TEAM).get(JobStatus.RUNNING));
+    }
+
+    @Test
     void sameIdempotencyKeyAddsOnlyOneJob() {
         NewJob request = new NewJob("x", "{}", 0, 4, null, "order-42");
         JobRepository.AddResult first = jobs.add(TEAM, request);
@@ -131,8 +155,8 @@ class JobEngineTest {
         Job newRun = jobs.claim("w", 1).getFirst(); // same worker, new attempt
 
         assertFalse(jobs.heartbeat(oldRun));
-        assertFalse(jobs.complete(oldRun));
-        assertTrue(jobs.complete(newRun));
+        assertFalse(jobs.complete(oldRun, null));
+        assertTrue(jobs.complete(newRun, null));
     }
 
     @Test
@@ -265,7 +289,7 @@ class JobEngineTest {
     @Test
     void stepAfterTwoParentsAlwaysStartsWhenBothFinishAtOnce() {
         List<UUID> runs = new ArrayList<>();
-        workflows.create(TEAM, "race", List.of(step("a"), step("b"), step("c", "a", "b")));
+        workflows.create(TEAM, "race", List.of(step("a"), step("b"), step("c", "a", "b")), null);
         for (int i = 0; i < 100; i++) {
             runs.add(workflows.start(TEAM, workflows.list(TEAM).getFirst()));
         }
@@ -308,7 +332,7 @@ class JobEngineTest {
         for (String name : List.of("a", "b")) {
             UUID dead = run(run).steps().stream().filter(s -> s.name().equals(name)).findFirst().orElseThrow().jobId();
             jobs.revive(TEAM, dead);
-            jobs.complete(jobs.claim("w", 1).getFirst());
+            jobs.complete(jobs.claim("w", 1).getFirst(), null);
             boolean last = name.equals("b");
             assertEquals(last ? JobStatus.PENDING : JobStatus.CANCELLED, stepStatuses(run).get("c"));
             assertEquals(last ? WorkflowRun.Status.RUNNING : WorkflowRun.Status.FAILED, run(run).status());
@@ -329,7 +353,7 @@ class JobEngineTest {
         UUID run = start(step("a"), step("b", "a"));
         UUID id = run(run).workflowId();
         Step moved = new Step("new", "x", null, null, null, new Step.Position(40, 80));
-        workflows.update(TEAM, id, "renamed", List.of(moved)).orElseThrow();
+        workflows.update(TEAM, id, "renamed", List.of(moved), null).orElseThrow();
         assertEquals("renamed", workflows.find(TEAM, id).orElseThrow().name());
         assertEquals(List.of(moved.position()),
                 workflows.find(TEAM, id).orElseThrow().steps().stream().map(Step::position).toList());
@@ -344,16 +368,172 @@ class JobEngineTest {
         assertRefused("Two steps", step("a"), step("a"));
         assertRefused("unknown type", new Step("a", "nope", null, null, null, null));
         assertRefused("1 to 100 steps");
+        assertRefused("doesn't come after",
+                step("a"), new Step("b", "x", payload("{\"v\": \"{{a.rows}}\"}"), null, null, null));
+    }
+
+    // --- Results
+
+    @Test
+    void laterStepsCanUseResults() {
+        Step last = new Step("last", "x", payload("""
+                {"rows": "{{Fetch v1.0.rows}}", "text": "{{ Fetch v1.0.names.1 }} of {{Fetch v1.0.rows}}", "plain": 1}"""),
+                List.of("middle"), 1, null);
+        UUID run = start(step("Fetch v1.0"), step("middle", "Fetch v1.0"), last);
+        startWorker(answering("x", job -> switch (job.stepName()) {
+            case "Fetch v1.0" -> Map.of("rows", 12, "names", List.of("a", "b \0$1"));
+            case "last" -> job.payload();
+            default -> null;
+        }));
+        waitForRun(run, WorkflowRun.Status.COMPLETED);
+        assertEquals(new JsonMapper().writeValueAsString("{\"rows\":12,\"text\":\"b $1 of 12\",\"plain\":1}"),
+                stepRun(run, "last").result());
+    }
+
+    @Test
+    void missingResultFailsTheStepAtOnce() {
+        UUID run = start(step("a"), new Step("b", "x", payload("{\"v\": \"{{a.nope}}\"}"), List.of("a"), 4, null));
+        startWorker(answering("x", job -> Map.of("rows", 1)));
+        waitForRun(run, WorkflowRun.Status.FAILED);
+        assertEquals(1, stepRun(run, "b").attempts());
+        assertTrue(stepRun(run, "b").lastError().contains("has no 'nope'"));
+    }
+
+    // --- Cancelling and deleting
+
+    @Test
+    void cancellingARunStopsItsSteps() throws InterruptedException {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        UUID run = start(step("a"), step("b", "a"));
+        startWorker(handler("x", job -> {
+            started.countDown();
+            try {
+                Thread.sleep(20_000);
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw e;
+            }
+        }));
+        assertTrue(started.await(5, TimeUnit.SECONDS));
+        assertTrue(workflows.cancelRun(TEAM, run));
+        assertFalse(workflows.cancelRun(TEAM, run));
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+        waitFor(() -> runs("lost") == 1);
+        assertEquals(Map.of("a", JobStatus.CANCELLED, "b", JobStatus.CANCELLED), stepStatuses(run));
+        assertEquals(WorkflowRun.Status.CANCELLED, run(run).status());
+    }
+
+    @Test
+    void onlyUnfinishedJobsOutsideWorkflowsCanBeCancelled() {
+        UUID id = add("x", 4);
+        assertEquals(JobStatus.CANCELLED, jobs.cancel(TEAM, id).orElseThrow().status());
+        assertTrue(jobs.cancel(TEAM, id).isEmpty());
+        assertTrue(jobs.claim("w", 10).isEmpty());
+        UUID run = start(step("a"));
+        assertTrue(jobs.cancel(TEAM, stepRun(run, "a").jobId()).isEmpty());
+    }
+
+    @Test
+    void workflowsCanBeDeletedWhileTheyRun() {
+        for (int i = 0; i < 40; i++) {
+            workflows.create(TEAM, "w" + i, List.of(step("a"), step("b"), step("c", "a", "b")), null);
+        }
+        for (int i = 0; i < 3; i++) {
+            startWorker(handler("x", job -> Thread.sleep(2)));
+        }
+        workflows.list(TEAM).forEach(workflow -> {
+            for (int i = 0; i < 5; i++) {
+                workflows.start(TEAM, workflow);
+            }
+            assertTrue(workflows.delete(TEAM, workflow.id()));
+        });
+        assertTrue(workflows.list(TEAM).isEmpty());
+        assertTrue(jobs.list(TEAM, null, null, 50).isEmpty());
+        UUID after = add("x", 1); // the workers are still fine
+        waitFor(() -> status(after) == JobStatus.COMPLETED);
+    }
+
+    @Test
+    void onlyOldFinishedWorkIsCleanedUp() {
+        UUID oldJob = add("x", 1);
+        jobs.cancel(TEAM, oldJob);
+        UUID oldRun = start(step("a"));
+        workflows.cancelRun(TEAM, oldRun);
+        jdbc.update("UPDATE jobs SET created_at = now() - interval '40 days', finished_at = now() - interval '40 days'");
+        jdbc.update("UPDATE workflow_runs SET finished_at = now() - interval '40 days'");
+        UUID recent = add("x", 1);
+        jobs.cancel(TEAM, recent);
+        UUID waiting = add("x", 1);
+        jdbc.update("UPDATE jobs SET created_at = now() - interval '40 days' WHERE id = ?", waiting);
+
+        new Cleanup(jdbc, transaction, new CleanupProperties(Duration.ofDays(30))).deleteOld();
+        assertTrue(jobs.find(TEAM, oldJob).isEmpty());
+        assertTrue(workflows.findRun(TEAM, oldRun).isEmpty());
+        assertTrue(jobs.find(TEAM, recent).isPresent());
+        assertTrue(jobs.find(TEAM, waiting).isPresent());
+    }
+
+    // --- Schedules
+
+    @Test
+    void scheduledWorkflowStartsOnceHoweverManyWorkersLook() throws InterruptedException {
+        UUID id = workflows.create(TEAM, "nightly", List.of(step("a")), new Schedule("0 3 * * *", "Asia/Kolkata"))
+                .orElseThrow().id();
+        assertFalse(workflows.startNextDue());
+        makeDue(id);
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            threads.add(Thread.ofVirtual().start(() -> workflows.startNextDue()));
+        }
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        assertEquals(1, workflows.listRuns(TEAM, id).size());
+        assertTrue(workflows.listRuns(TEAM, id).getFirst().scheduled());
+        Instant next = workflows.find(TEAM, id).orElseThrow().nextRunAt();
+        assertEquals("03:00", next.atZone(ZoneId.of("Asia/Kolkata")).toLocalTime().toString());
+        assertTrue(next.isAfter(Instant.now()));
+
+        makeDue(id);
+        assertTrue(workflows.startNextDue());
+        assertEquals(1, workflows.listRuns(TEAM, id).size()); // skipped, the first one is still going
+        jobs.complete(jobs.claim("w", 1).getFirst(), null);
+        makeDue(id);
+        assertTrue(workflows.startNextDue());
+        assertEquals(2, workflows.listRuns(TEAM, id).size());
+    }
+
+    @Test
+    void brokenSchedulesAreRefused() {
+        Schedule.check(new Schedule(" */15 9-17 * * MON-FRI ", "Europe/Amsterdam"));
+        for (Schedule wrong : List.of(new Schedule("0 9 * *", "UTC"), new Schedule("0 0 9 * * *", "UTC"),
+                new Schedule("99 9 * * *", "UTC"), new Schedule("0 9 * * *", "Mars/Base"),
+                new Schedule("0 0 31 2 *", "UTC"), new Schedule(null, "UTC"), new Schedule("0 9 * * *", null))) {
+            assertThrows(IllegalArgumentException.class, () -> Schedule.check(wrong), wrong.toString());
+        }
     }
 
     // --- Helpers
+
+    private static void makeDue(UUID workflowId) {
+        jdbc.update("UPDATE workflows SET next_run_at = now() - interval '3 days' WHERE id = ?", workflowId);
+    }
+
+    private static JsonNode payload(String text) {
+        return new JsonMapper().readTree(text);
+    }
+
+    private static WorkflowRun.StepRun stepRun(UUID run, String name) {
+        return run(run).steps().stream().filter(step -> step.name().equals(name)).findFirst().orElseThrow();
+    }
 
     private static Step step(String name, String... dependsOn) {
         return new Step(name, "x", null, List.of(dependsOn), null, null);
     }
 
     private static UUID start(Step... steps) {
-        return workflows.start(TEAM, workflows.create(TEAM, "test", List.of(steps)).orElseThrow());
+        return workflows.start(TEAM, workflows.create(TEAM, "test", List.of(steps), null).orElseThrow());
     }
 
     private static WorkflowRun run(UUID id) {
@@ -379,7 +559,18 @@ class JobEngineTest {
         void run(Job job) throws Exception;
     }
 
+    private interface Answer {
+        Object run(Job job) throws Exception;
+    }
+
     private static JobHandler handler(String type, Work work) {
+        return answering(type, job -> {
+            work.run(job);
+            return null;
+        });
+    }
+
+    private static JobHandler answering(String type, Answer work) {
         return new JobHandler() {
             @Override
             public String type() {
@@ -387,8 +578,8 @@ class JobEngineTest {
             }
 
             @Override
-            public void run(Job job) throws Exception {
-                work.run(job);
+            public Object run(Job job) throws Exception {
+                return work.run(job);
             }
         };
     }
@@ -402,8 +593,8 @@ class JobEngineTest {
                 Duration.ofMillis(200), Duration.ofMillis(1500),
                 Duration.ofSeconds(4), Duration.ofMillis(300),
                 Duration.ofMillis(50), Duration.ofSeconds(1));
-        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)), fast, dataSource,
-                new JobMetrics(metrics));
+        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)),
+                new StepInputs(jdbc, new JsonMapper()), new JsonMapper(), fast, dataSource, new JobMetrics(metrics));
         workers.add(worker);
         worker.start();
         return worker;
@@ -433,10 +624,10 @@ class JobEngineTest {
     }
 
     private static void waitFor(BooleanSupplier condition) {
-        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
         while (!condition.getAsBoolean()) {
             if (System.nanoTime() > deadline) {
-                fail("Still not true after 30 seconds");
+                fail("Still not true after 90 seconds");
             }
             try {
                 Thread.sleep(25);

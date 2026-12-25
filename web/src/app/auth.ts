@@ -53,6 +53,11 @@ export class Auth {
     return firstValueFrom(this.http.get<AuthOptions>('/api/auth/options'));
   }
 
+  /** Also logs out every other browser of this person. */
+  async changePassword(current: string, next: string): Promise<void> {
+    await firstValueFrom(this.http.post('/api/auth/password', { current, next }));
+  }
+
   /** Enters the demo and returns the id of an example run that has just started. */
   async startDemo(): Promise<string> {
     const { profile, runId } = await firstValueFrom(
@@ -65,7 +70,7 @@ export class Auth {
   /** Opens the login page fresh, so nothing of this account stays in memory. */
   async logOut(): Promise<void> {
     await firstValueFrom(this.http.post('/api/auth/logout', null));
-    location.assign('/login');
+    location.assign('/');
   }
 
   private async enter(url: string, body: object): Promise<void> {

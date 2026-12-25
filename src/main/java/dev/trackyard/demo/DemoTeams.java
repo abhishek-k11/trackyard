@@ -1,6 +1,7 @@
 package dev.trackyard.demo;
 
 import dev.trackyard.account.Accounts;
+import dev.trackyard.workflow.Schedule;
 import dev.trackyard.workflow.Step;
 import dev.trackyard.workflow.Step.Position;
 import dev.trackyard.workflow.Workflow;
@@ -44,16 +45,20 @@ public class DemoTeams {
     public Demo create() {
         Accounts.Guest guest = accounts.createGuest();
         Workflow report = workflows.create(guest.teamId(), "Daily report", List.of(
-                sleep("Fetch data", 3, 0, 0),
+                step("Fetch data", "demo.sleep", "{\"seconds\": 3, \"result\": {\"rows\": 1200}}", 4, 0, 0),
                 sleep("Clean rows", 5, 260, -55, "Fetch data"),
                 // Fails once, so visitors see a retry
                 step("Build charts", "demo.flaky", "{\"failures\": 1}", 4, 260, 55, "Fetch data"),
-                sleep("Send email", 2, 520, 0, "Clean rows", "Build charts"))).orElseThrow();
+                // Uses the result of the first step
+                step("Send email", "demo.sleep", """
+                        {"seconds": 2, "result": "Sent a report about {{Fetch data.rows}} rows"}""",
+                        4, 520, 0, "Clean rows", "Build charts")),
+                new Schedule("0 9 * * 1-5", "UTC")).orElseThrow();
         workflows.create(guest.teamId(), "Import that fails", List.of(
                 sleep("Download file", 2, 0, 0),
                 step("Read file", "demo.flaky", "{\"failures\": 9}", 1, 260, -55, "Download file"),
                 sleep("Save rows", 2, 520, -55, "Read file"),
-                sleep("Write log", 2, 260, 55, "Download file")));
+                sleep("Write log", 2, 260, 55, "Download file")), null);
         return new Demo(guest.userId(), workflows.start(guest.teamId(), report));
     }
 

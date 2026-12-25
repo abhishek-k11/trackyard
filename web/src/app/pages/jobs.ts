@@ -1,8 +1,10 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api, Job, JobStatus, JobType } from '../api';
-import { STATUS_TEXT, duration, parsePayload, statusColor, when } from '../format';
+import { FailureHelp } from '../failure-help';
+import { STATUS_TEXT, duration, jsonText, parsePayload, statusColor, when } from '../format';
 import { errorMessage, liveData } from '../live';
+import { PayloadEditor, typeText } from '../payload';
 import { StatusBadge } from '../status-badge';
 
 /** The route a job takes. Stops are placed on a grid of 4 columns and 2 rows. */
@@ -17,7 +19,7 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
 
 @Component({
   selector: 'app-jobs',
-  imports: [StatusBadge, RouterLink],
+  imports: [FailureHelp, PayloadEditor, StatusBadge, RouterLink],
   template: `
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1>Jobs</h1>
@@ -33,7 +35,7 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
 
     @if (adding()) {
       <form
-        class="border-rule mt-4 grid gap-4 rounded-lg border bg-white p-4 md:grid-cols-2"
+        class="border-rule mt-4 grid gap-4 rounded-lg border bg-surface p-4 md:grid-cols-2"
         (submit)="add($event)"
       >
         <label>
@@ -41,23 +43,26 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
           <select class="field" #type (change)="chooseType(type.value)">
             @for (item of types.value(); track item.type) {
               <option [value]="item.type" [selected]="item.type === chosenType()">
-                {{ item.type }}
+                {{ typeText(item.type) }}
               </option>
             }
           </select>
         </label>
         <label>
-          Payload (JSON)
-          <textarea
-            class="field"
-            rows="2"
-            spellcheck="false"
-            [value]="payload()"
-            #text
-            (input)="typed.set(text.value)"
-          ></textarea>
+          Start (optional)
+          <input class="field" type="datetime-local" #start (input)="startAt.set(start.value)" />
         </label>
-        <div class="md:col-span-2">
+        @for (type of [chosenType()]; track type) {
+          @if (type) {
+            <app-payload
+              class="md:col-span-2 md:max-w-2xl"
+              [type]="type"
+              [value]="payload()"
+              (changed)="typed.set($event)"
+            />
+          }
+        }
+        <div>
           <button class="button primary" [disabled]="!chosenType()">Add job</button>
         </div>
       </form>
@@ -99,7 +104,7 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
             (click)="filter.set(filter() === stop.status ? undefined : stop.status)"
           >
             <span
-              class="mt-1.5 grid size-11 place-items-center rounded-full border-[9px] bg-white group-hover:scale-110"
+              class="mt-1.5 grid size-11 place-items-center rounded-full border-[9px] bg-surface group-hover:scale-110"
               [style.border-color]="color(stop.status)"
               [style.background]="filter() === stop.status ? color(stop.status) : null"
             ></span>
@@ -116,17 +121,30 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
       </div>
     </section>
 
-    <div class="mt-4 mb-2 flex flex-wrap items-baseline gap-x-4">
-      <h2>{{ filter() ? names[filter()!] + ' jobs' : 'All jobs' }}</h2>
-      @if (jobs.value()?.length === 50) {
-        <p class="text-soft">Showing the newest 50</p>
+    <div class="mt-4 mb-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <h2>
+        {{ filter() ? names[filter()!] + ' jobs' : onlyType() ? 'Jobs of this type' : 'All jobs' }}
+      </h2>
+      @if (jobs.value()?.length === limit()) {
+        <p class="text-soft">Showing the newest {{ limit() }}</p>
       }
-      @if (filter()) {
-        <button type="button" class="link" (click)="filter.set(undefined)">Show all</button>
+      @if (filter() || onlyType()) {
+        <button type="button" class="link" (click)="showAll()">Show all</button>
       }
+      <label class="ml-auto flex items-center gap-2 font-normal">
+        <span class="pt-0.5">Type</span>
+        <select class="field mt-0 w-auto" #only (change)="onlyType.set(only.value)">
+          <option value="" [selected]="!onlyType()">All types</option>
+          @for (item of types.value(); track item.type) {
+            <option [value]="item.type" [selected]="item.type === onlyType()">
+              {{ typeText(item.type) }}
+            </option>
+          }
+        </select>
+      </label>
     </div>
 
-    <div class="border-rule overflow-x-auto rounded-lg border bg-white">
+    <div class="border-rule overflow-x-auto rounded-lg border bg-surface">
       @if (jobs.value()?.length) {
         <table class="w-full min-w-2xl text-left">
           <thead class="border-rule border-b">
@@ -141,7 +159,7 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
               <tr class="border-rule border-b last:border-0">
                 <td class="px-4 py-2"><app-status [status]="job.status" /></td>
                 <td class="px-4 pt-3 pb-2">
-                  {{ job.stepName ?? job.type }}
+                  {{ job.stepName ?? typeText(job.type) }}
                   @if (job.workflowRunId) {
                     <a class="link ml-2" [routerLink]="['/runs', job.workflowRunId]">Open run</a>
                   }
@@ -173,6 +191,12 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
                       <dd>{{ job.type }}</dd>
                       <dt class="font-semibold">Payload</dt>
                       <dd class="font-mono text-sm break-all">{{ json(job.payload) }}</dd>
+                      @if (details.value()?.result; as result) {
+                        <dt class="font-semibold">Result</dt>
+                        <dd>
+                          <pre class="code">{{ jsonText(result) }}</pre>
+                        </dd>
+                      }
                       @if (job.lastError) {
                         <dt class="font-semibold">Last error</dt>
                         <dd class="break-words">{{ job.lastError }}</dd>
@@ -184,9 +208,17 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
                       <dt class="font-semibold">Id</dt>
                       <dd class="font-mono text-sm break-all">{{ job.id }}</dd>
                     </dl>
+                    @if (job.lastError) {
+                      <app-failure-help [jobId]="job.id" [error]="job.lastError" />
+                    }
                     @if (job.status === 'DEAD') {
                       <button type="button" class="button mt-4" (click)="retry(job)">
                         Retry job
+                      </button>
+                    }
+                    @if (canCancel(job)) {
+                      <button type="button" class="button mt-4" (click)="cancel(job)">
+                        Cancel job
                       </button>
                     }
                   </td>
@@ -196,17 +228,24 @@ const STOPS: { status: JobStatus; column: number; row: number }[] = [
           </tbody>
         </table>
       } @else if (jobs.value()) {
-        <p class="px-4 py-8 text-center">
-          {{
-            filter()
-              ? 'No jobs with this status right now.'
-              : 'No jobs yet. Add one to see it travel along the map.'
-          }}
-        </p>
+        <div class="px-4 py-10 text-center">
+          @if (filter() || onlyType()) {
+            <p>No jobs match this filter right now.</p>
+          } @else {
+            <p>No jobs yet. Add one to see it travel along the map, or draw a workflow.</p>
+            <div class="mt-4 flex flex-wrap justify-center gap-3">
+              <button type="button" class="button" (click)="adding.set(true)">Add a job</button>
+              <a class="button" routerLink="/workflows/new">Draw a workflow</a>
+            </div>
+          }
+        </div>
       } @else {
         <p class="text-soft px-4 py-8 text-center">Loading jobs…</p>
       }
     </div>
+    @if (limit() < 200 && jobs.value()?.length === limit()) {
+      <button type="button" class="button mt-4" (click)="limit.set(200)">Show up to 200</button>
+    }
   `,
 })
 export class JobsPage {
@@ -216,9 +255,14 @@ export class JobsPage {
   protected readonly names = STATUS_TEXT;
   protected readonly color = statusColor;
   protected readonly when = when;
+  protected readonly typeText = typeText;
   protected readonly json = JSON.stringify;
+  protected readonly jsonText = jsonText;
 
   protected readonly filter = signal<JobStatus | undefined>(undefined);
+  protected readonly onlyType = signal('');
+  protected readonly limit = signal(50);
+  protected readonly startAt = signal('');
   protected readonly open = signal<string | undefined>(undefined);
   protected readonly adding = signal(false);
   protected readonly problem = signal<string | undefined>(undefined);
@@ -226,7 +270,17 @@ export class JobsPage {
   protected readonly stats = liveData<Record<JobStatus, number>>(() => '/api/stats');
   protected readonly types = liveData<JobType[]>(() => '/api/job-types');
   protected readonly jobs = liveData<Job[]>(() =>
-    this.filter() ? `/api/jobs?status=${this.filter()}` : '/api/jobs',
+    [
+      `/api/jobs?limit=${this.limit()}`,
+      this.filter() ? `status=${this.filter()}` : '',
+      this.onlyType() ? `type=${encodeURIComponent(this.onlyType())}` : '',
+    ]
+      .filter(Boolean)
+      .join('&'),
+  );
+  /** Lists leave results out, so the open job is loaded on its own. */
+  protected readonly details = liveData<Job>(() =>
+    this.open() ? `/api/jobs/${this.open()}` : undefined,
   );
 
   private readonly picked = signal<string | undefined>(undefined);
@@ -251,7 +305,27 @@ export class JobsPage {
 
   protected async add(event: Event): Promise<void> {
     event.preventDefault();
-    await this.attempt(() => this.api.addJob(this.chosenType()!, parsePayload(this.payload())));
+    await this.attempt(() =>
+      this.api.addJob({
+        type: this.chosenType()!,
+        payload: parsePayload(this.payload()),
+        runAt: this.startAt() ? new Date(this.startAt()).toISOString() : undefined,
+      }),
+    );
+  }
+
+  protected showAll(): void {
+    this.filter.set(undefined);
+    this.onlyType.set('');
+  }
+
+  /** Workflow steps are cancelled together, on the page of their run. */
+  protected canCancel(job: Job): boolean {
+    return !job.workflowRunId && (job.status === 'PENDING' || job.status === 'RUNNING');
+  }
+
+  protected cancel(job: Job): Promise<void> {
+    return this.attempt(() => this.api.cancelJob(job.id));
   }
 
   protected retry(job: Job): Promise<void> {

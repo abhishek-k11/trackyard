@@ -50,3 +50,8 @@ export function parsePayload(text: string): unknown {
     throw new Error('The payload is not valid JSON. Example: {"seconds": 5}');
   }
 }
+
+/** Shows text as it is, and other results as readable JSON. */
+export function jsonText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}

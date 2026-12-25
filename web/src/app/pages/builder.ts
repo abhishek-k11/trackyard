@@ -1,10 +1,21 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { Api, JobType, Point, Step, Workflow, WorkflowRun } from '../api';
+import { Api, JobType, Point, Schedule, Step, Workflow, WorkflowRun } from '../api';
 import { parsePayload, when } from '../format';
 import { Graph, Selection } from '../graph/graph';
 import { COLUMN, Edge, ROW, layout, leadsTo } from '../graph/layout';
 import { errorMessage, liveData } from '../live';
+import { PayloadEditor, typeText } from '../payload';
+import { ScheduleEditor } from '../schedule';
 import { StatusBadge } from '../status-badge';
 
 /** A step while it's being edited. The id never changes, so renaming keeps its lines. */
@@ -18,7 +29,7 @@ interface Draft extends Point {
 
 @Component({
   selector: 'app-builder',
-  imports: [Graph, StatusBadge, RouterLink],
+  imports: [Graph, PayloadEditor, ScheduleEditor, StatusBadge, RouterLink],
   template: `
     <div class="flex flex-wrap items-end gap-3">
       <label class="min-w-60 flex-1">
@@ -74,9 +85,12 @@ interface Draft extends Point {
         </div>
       </div>
 
-      <aside class="border-rule rounded-lg border bg-white p-4">
+      <aside class="border-rule rounded-lg border bg-surface p-4">
         @if (step(); as current) {
-          <h2>Step</h2>
+          <div class="flex items-baseline justify-between gap-3">
+            <h2>Step</h2>
+            <button type="button" class="link" (click)="graph.deselect()">Workflow settings</button>
+          </div>
           <div class="mt-3 grid gap-4">
             <label>
               Name
@@ -92,22 +106,25 @@ interface Draft extends Point {
               <select class="field" #type (change)="chooseType(type.value)">
                 @for (item of types.value(); track item.type) {
                   <option [value]="item.type" [selected]="item.type === current.type">
-                    {{ item.type }}
+                    {{ typeText(item.type) }}
                   </option>
                 }
               </select>
             </label>
-            <label>
-              Payload (JSON)
-              <textarea
-                class="field"
-                rows="3"
-                spellcheck="false"
-                #payload
+            <!-- A new editor for each step, so nothing typed for one ends up in another -->
+            @for (id of [current.id]; track id) {
+              <app-payload
+                [type]="current.type"
                 [value]="current.payload"
-                (input)="change({ payload: payload.value })"
-              ></textarea>
-            </label>
+                (changed)="change({ payload: $event })"
+              />
+            }
+            @if (before().length) {
+              <p class="text-soft -mt-2 text-sm">
+                To use the result of an earlier step, write
+                <code class="text-ink break-words">{{ example() }}</code>
+              </p>
+            }
             <label>
               Attempts before it fails
               <input
@@ -150,13 +167,18 @@ interface Draft extends Point {
             </div>
           </div>
         } @else if (line(); as current) {
-          <h2>Line</h2>
+          <div class="flex items-baseline justify-between gap-3">
+            <h2>Line</h2>
+            <button type="button" class="link" (click)="graph.deselect()">Workflow settings</button>
+          </div>
           <p class="mt-2">{{ nameOf(current.to) }} waits for {{ nameOf(current.from) }}.</p>
           <button type="button" class="button mt-4" (click)="disconnect(current)">
             Remove line
           </button>
         } @else {
-          <h2>How to draw</h2>
+          <h2 class="mb-2">Schedule</h2>
+          <app-schedule [value]="schedule()" (changed)="reschedule($event)" />
+          <h2 class="mt-6">How to draw</h2>
           <p class="mt-2">
             Drag from the blue ring on a step to another step. The second one then waits for the
             first.
@@ -175,6 +197,21 @@ interface Draft extends Point {
             } @empty {
               <p class="mt-2">This workflow hasn't run yet.</p>
             }
+            @if (confirming()) {
+              <p class="mt-6">Delete this workflow and all its runs? This can't be undone.</p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button type="button" class="button primary" [disabled]="busy()" (click)="delete()">
+                  Delete
+                </button>
+                <button type="button" class="button" (click)="confirming.set(false)">
+                  Keep it
+                </button>
+              </div>
+            } @else {
+              <button type="button" class="link mt-6" (click)="confirming.set(true)">
+                Delete workflow
+              </button>
+            }
           }
         }
       </aside>
@@ -188,11 +225,16 @@ export class BuilderPage {
   /** From the address: a workflow id, or "new". */
   readonly id = input.required<string>();
 
+  private readonly map = viewChild.required(Graph);
+
   protected readonly when = when;
+  protected readonly typeText = typeText;
   protected readonly name = signal('');
   protected readonly drafts = signal<Draft[]>([]);
   protected readonly edges = signal<Edge[]>([]);
   protected readonly selection = signal<Selection>(null);
+  protected readonly schedule = signal<Schedule | null>(null);
+  protected readonly confirming = signal(false);
   protected readonly dirty = signal(false);
   protected readonly busy = signal(false);
   protected readonly problem = signal<string | undefined>(undefined);
@@ -225,6 +267,15 @@ export class BuilderPage {
         loop: leadsTo(current!.id, id, this.edges()),
       }));
   });
+
+  /** Steps that are finished when the selected one starts, so it can use their results. */
+  protected readonly before = computed(() =>
+    this.drafts().filter(
+      ({ id }) =>
+        id !== this.step()?.id && this.step() && leadsTo(id, this.step()!.id, this.edges()),
+    ),
+  );
+  protected readonly example = computed(() => `{{${this.before()[0]?.name}}}`);
 
   private nextId = 1;
   private loadedId?: string;
@@ -261,6 +312,8 @@ export class BuilderPage {
     const automatic = layout([...ids.values()], edges);
     const drawn = steps.every((step) => step.position);
     this.name.set(workflow?.name ?? '');
+    this.schedule.set(workflow?.schedule ?? null);
+    this.confirming.set(false);
     this.edges.set(edges);
     this.drafts.set(
       steps.map((step) => {
@@ -277,6 +330,19 @@ export class BuilderPage {
   protected rename(name: string): void {
     this.name.set(name);
     this.dirty.set(true);
+  }
+
+  protected reschedule(schedule: Schedule | null): void {
+    this.schedule.set(schedule);
+    this.dirty.set(true);
+  }
+
+  protected delete(): Promise<void> {
+    return this.attempt(async () => {
+      await this.api.deleteWorkflow(this.savedId()!);
+      this.dirty.set(false);
+      await this.router.navigate(['/workflows']);
+    });
   }
 
   /** Adds a step after the given one, or on its own below the others. */
@@ -310,6 +376,8 @@ export class BuilderPage {
     }
     this.selection.set({ step: id });
     this.dirty.set(true);
+    // Otherwise it could be outside the view, or under the buttons in the corner
+    setTimeout(() => this.map().fit());
   }
 
   protected change(change: Partial<Draft>): void {
@@ -392,7 +460,11 @@ export class BuilderPage {
       throw new Error('Give the workflow a name first.');
     }
     const steps = this.drafts().map((draft) => this.toStep(draft));
-    const saved = await this.api.saveWorkflow(this.savedId(), this.name().trim(), steps);
+    const saved = await this.api.saveWorkflow(this.savedId(), {
+      name: this.name().trim(),
+      steps,
+      schedule: this.schedule(),
+    });
     this.dirty.set(false);
     if (!this.savedId()) {
       this.loadedId = saved.id;

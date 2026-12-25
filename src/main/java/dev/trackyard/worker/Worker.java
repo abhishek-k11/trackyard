@@ -7,6 +7,7 @@ import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewsListener;
 import dev.trackyard.worker.JobMetrics.Outcome;
 import dev.trackyard.worker.RunningJob.StopReason;
+import dev.trackyard.workflow.StepInputs;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
@@ -18,12 +19,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Takes jobs from the queue and runs them, each on its own virtual thread.
@@ -41,9 +44,13 @@ import org.springframework.stereotype.Component;
 public class Worker implements SmartLifecycle, NewsListener.Audience {
 
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
+    private static final int MAX_RESULT = 64 * 1024;
+    private static final Pattern ZERO_CHARACTER = Pattern.compile("(?<!\\\\)((?:\\\\\\\\)*)\\\\u0000");
 
     private final JobRepository jobs;
     private final JobHandlers handlers;
+    private final StepInputs inputs;
+    private final JsonMapper json;
     private final WorkerProperties settings;
     private final DataSource dataSource;
     private final JobMetrics metrics;
@@ -58,10 +65,12 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private ScheduledExecutorService heartbeats;
     private Thread poller;
 
-    public Worker(JobRepository jobs, JobHandlers handlers, WorkerProperties settings, DataSource dataSource,
-            JobMetrics metrics) {
+    public Worker(JobRepository jobs, JobHandlers handlers, StepInputs inputs, JsonMapper json,
+            WorkerProperties settings, DataSource dataSource, JobMetrics metrics) {
         this.jobs = jobs;
         this.handlers = handlers;
+        this.inputs = inputs;
+        this.json = json;
         this.settings = settings;
         this.dataSource = dataSource;
         this.metrics = metrics;
@@ -99,7 +108,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
             } catch (RuntimeException e) {
                 log.error("Could not claim jobs, will try again", e);
             } finally {
-                slots.release(wanted - claimed);
+                slots.release(Math.max(0, wanted - claimed));
             }
             // A full batch means more jobs may be waiting, so look again at once
             if (claimed < wanted) {
@@ -131,14 +140,23 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
 
     private void execute(RunningJob run) {
         try {
-            run.begin();
+            Job job = null;
+            String result = null;
             Throwable error = null;
             try {
-                handlers.get(run.job.type()).run(run.job);
-            } catch (Throwable e) {
-                error = e;
+                job = inputs.fill(run.job);
+            } catch (IllegalArgumentException e) {
+                error = new PermanentJobException(e.getMessage());
             }
-            saveResult(run, run.finish(), error);
+            run.begin();
+            if (error == null) {
+                try {
+                    result = toJson(handlers.get(job.type()).run(job));
+                } catch (Throwable e) {
+                    error = e;
+                }
+            }
+            saveResult(run, run.finish(), result, error);
         } catch (RuntimeException e) {
             // Heartbeats stop now, so the job is recovered and run again
             log.error("Could not save the result of job {}", run.job.id(), e);
@@ -148,7 +166,19 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
         }
     }
 
-    private void saveResult(RunningJob run, StopReason stopReason, Throwable error) {
+    private String toJson(Object result) {
+        if (result == null) {
+            return null;
+        }
+        // PostgreSQL can't store a zero character, not even written as an escape
+        String text = ZERO_CHARACTER.matcher(json.writeValueAsString(result)).replaceAll("$1");
+        if (text.length() > MAX_RESULT) {
+            throw new PermanentJobException("The result is larger than " + MAX_RESULT / 1024 + " KB");
+        }
+        return text;
+    }
+
+    private void saveResult(RunningJob run, StopReason stopReason, String result, Throwable error) {
         Job job = run.job;
         boolean saved;
         Outcome outcome;
@@ -156,7 +186,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
             saved = false;
             outcome = Outcome.LOST;
         } else if (error == null) {
-            saved = jobs.complete(job);
+            saved = jobs.complete(job, result);
             outcome = Outcome.COMPLETED;
             log.debug("Job {} ({}) completed in {} ms", job.id(), job.type(), run.elapsed().toMillis());
         } else if (stopReason == StopReason.SHUTTING_DOWN) {
@@ -166,14 +196,15 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
         } else {
             String message = stopReason == StopReason.TIMED_OUT
                     ? "Timed out after " + settings.jobTimeout().toSeconds() + " seconds"
-                    : error.toString();
+                    // These messages are written for the user, so they need no class name
+                    : error instanceof PermanentJobException ? error.getMessage() : error.toString();
             boolean dead = error instanceof PermanentJobException || job.attempts() >= job.maxAttempts();
             saved = saveFailure(job, message, dead);
             outcome = dead ? Outcome.DEAD : Outcome.RETRIED;
         }
         metrics.finished(job, saved ? outcome : Outcome.LOST, run.elapsed());
         if (!saved) {
-            log.warn("Job {} was given to another run, so this result was dropped", job.id());
+            log.warn("Job {} was cancelled or given to another run, so this result was dropped", job.id());
         }
     }
 

@@ -2,12 +2,14 @@ import { Component, computed, input, output, viewChild } from '@angular/core';
 import {
   FCanvasComponent,
   FCreateConnectionEvent,
+  FFlowComponent,
   FFlowModule,
   FMoveNodesEvent,
   FSelectionChangeEvent,
 } from '@foblex/flow';
 import { JobStatus, Point } from '../api';
 import { STATUS_TEXT, statusColor } from '../format';
+import { typeText } from '../payload';
 import { Edge } from './layout';
 
 export interface GraphStep extends Point {
@@ -23,7 +25,7 @@ export type Selection = { step: string } | { edge: Edge } | null;
 @Component({
   selector: 'app-graph',
   imports: [FFlowModule],
-  host: { class: 'relative block overflow-hidden rounded-lg border border-rule bg-white' },
+  host: { class: 'relative block overflow-hidden rounded-lg border border-rule bg-surface' },
   template: `
     <f-flow
       fDraggable
@@ -102,7 +104,7 @@ export type Selection = { step: string } | { edge: Edge } | null;
       padding: 0 1rem 0 0.75rem;
       border: 2px solid var(--color-ink);
       border-radius: 30px;
-      background: white;
+      background: var(--color-surface);
     }
     .station.selected {
       box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-route) 40%, transparent);
@@ -133,7 +135,7 @@ export type Selection = { step: string } | { edge: Edge } | null;
       height: 22px;
       border: 4px solid var(--color-route);
       border-radius: 50%;
-      background: white;
+      background: var(--color-surface);
       cursor: crosshair;
     }
     .out.open:hover {
@@ -162,6 +164,7 @@ export class Graph {
   readonly selection = output<Selection>();
 
   private readonly canvas = viewChild.required(FCanvasComponent);
+  private readonly flow = viewChild.required(FFlowComponent);
 
   /** A line takes the colour of the step it leaves, so progress reads from left to right. */
   protected readonly lines = computed(() => {
@@ -177,12 +180,18 @@ export class Graph {
     this.canvas().fitToScreen({ x: 60, y: 60 }, false, true, 1);
   }
 
+  /** Also tells the drawing library, or the step would stay marked there. */
+  deselect(): void {
+    this.flow().clearSelection();
+    this.selection.emit(null);
+  }
+
   protected color(status?: JobStatus): string {
     return status ? statusColor(status) : 'var(--color-route)';
   }
 
   protected note(step: GraphStep): string {
-    return step.status ? STATUS_TEXT[step.status] : step.type;
+    return step.status ? STATUS_TEXT[step.status] : typeText(step.type);
   }
 
   protected connect(event: FCreateConnectionEvent): void {

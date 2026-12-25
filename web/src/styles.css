@@ -7,7 +7,8 @@
 @theme static {
   --font-sans: 'Overpass Variable', system-ui, sans-serif;
   --color-*: initial;
-  --color-white: #ffffff;
+  /* Cards and fields. Also the text on dark buttons. */
+  --color-surface: #ffffff;
   --color-ground: #f1f5f8;
   --color-ink: #10243e;
   --color-soft: #51647b;
@@ -21,9 +22,27 @@
   --color-cancelled: #a9b5c1;
 }
 
+/* The same map at night. Ink and surface trade places, so everything else can stay the same. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-surface: #17263b;
+    --color-ground: #0d1828;
+    --color-ink: #e8eff7;
+    --color-soft: #a3b4c7;
+    --color-rule: #2e425c;
+    --color-route: #74a5ff;
+    --color-blocked: #8d9eb1;
+    --color-pending: #f2b83a;
+    --color-running: #74a5ff;
+    --color-completed: #38b98a;
+    --color-dead: #f56f84;
+    --color-cancelled: #61748b;
+  }
+}
+
 @layer base {
   html {
-    color-scheme: light;
+    color-scheme: light dark;
   }
   body {
     @apply bg-ground text-ink font-sans;
@@ -53,14 +72,14 @@
 
 @layer components {
   .button {
-    @apply border-ink inline-flex min-h-10 items-center rounded-full border-2 bg-white px-4 pt-0.5 font-bold;
+    @apply border-ink inline-flex min-h-10 items-center rounded-full border-2 bg-surface px-4 pt-0.5 font-bold;
   }
   .button:hover:enabled,
   a.button:hover {
     @apply bg-ground;
   }
   .button.primary {
-    @apply bg-ink text-white;
+    @apply bg-ink text-surface;
   }
   .button.primary:hover:enabled,
   a.button.primary:hover {
@@ -70,14 +89,17 @@
     @apply text-route font-semibold underline underline-offset-3;
   }
   .field {
-    @apply border-soft mt-1 block w-full rounded-md border bg-white px-3 pt-2.5 pb-2 font-normal;
+    @apply border-soft mt-1 block w-full rounded-md border bg-surface px-3 pt-2.5 pb-2 font-normal;
   }
   textarea.field {
     font-family: ui-monospace, Consolas, monospace;
     font-size: 0.875rem;
   }
+  .code {
+    @apply bg-ground max-h-72 overflow-auto rounded-md p-3 font-mono text-sm break-words whitespace-pre-wrap;
+  }
   .problem {
-    @apply border-dead text-ink border-l-4 bg-white px-3 py-2;
+    @apply border-dead text-ink border-l-4 bg-surface px-3 py-2;
   }
 }
 

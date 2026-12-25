@@ -78,6 +78,7 @@ class TeamTest {
         assertTrue(jobs.list(bob, null, null, 50).isEmpty());
         assertEquals(0, jobs.countByStatus(bob).get(JobStatus.DEAD));
         assertTrue(jobs.revive(bob, id).isEmpty());
+        assertTrue(jobs.cancel(bob, id).isEmpty());
         // The same idempotency key in another team is a different job
         JobRepository.AddResult other = jobs.add(bob, new NewJob("x", "{}", 0, 1, null, "same-key"));
         assertTrue(other.created());
@@ -92,15 +93,18 @@ class TeamTest {
         UUID ann = signUp("ann@example.com").teamId();
         UUID bob = signUp("bob@example.com").teamId();
         List<Step> steps = List.of(new Step("a", "x", null, null, null, null));
-        Workflow workflow = workflows.create(ann, "report", steps).orElseThrow();
+        Workflow workflow = workflows.create(ann, "report", steps, null).orElseThrow();
         UUID run = workflows.start(ann, workflow);
 
         assertTrue(workflows.find(bob, workflow.id()).isEmpty());
         assertTrue(workflows.list(bob).isEmpty());
-        assertTrue(workflows.update(bob, workflow.id(), "stolen", steps).isEmpty());
+        assertTrue(workflows.update(bob, workflow.id(), "stolen", steps, null).isEmpty());
         assertTrue(workflows.findRun(bob, run).isEmpty());
         assertTrue(workflows.listRuns(bob, workflow.id()).isEmpty());
-        assertTrue(workflows.create(bob, "report", steps).isPresent()); // names are per team
+        assertTrue(workflows.listLatestRuns(bob).isEmpty());
+        assertFalse(workflows.cancelRun(bob, run));
+        assertFalse(workflows.delete(bob, workflow.id()));
+        assertTrue(workflows.create(bob, "report", steps, null).isPresent()); // names are per team
 
         assertEquals("report", workflows.find(ann, workflow.id()).orElseThrow().name());
         assertEquals(1, workflows.findRun(ann, run).orElseThrow().steps().size());
@@ -219,6 +223,22 @@ class TeamTest {
         }
         assertTrue(limiter.isBlocked("ann 1.2.3.4"));
         assertFalse(limiter.isBlocked("ann 5.6.7.8"));
+    }
+
+    @Test
+    void changingAPasswordLogsOutEveryOtherBrowser() {
+        UUID user = signUp("ann@example.com").userId();
+        String here = accounts.startSession(user);
+        String elsewhere = accounts.startSession(user);
+        assertFalse(accounts.changePassword(user, "wrong password", "a new password", here));
+        assertThrows(IllegalArgumentException.class, () -> accounts.changePassword(user, PASSWORD, "short", here));
+        assertTrue(accounts.findBySession(elsewhere).isPresent());
+
+        assertTrue(accounts.changePassword(user, PASSWORD, "a new password", here));
+        assertTrue(accounts.findBySession(here).isPresent());
+        assertTrue(accounts.findBySession(elsewhere).isEmpty());
+        assertTrue(accounts.checkPassword("ann@example.com", PASSWORD).isEmpty());
+        assertEquals(user, accounts.checkPassword("ann@example.com", "a new password").orElseThrow());
     }
 
     // --- Demo

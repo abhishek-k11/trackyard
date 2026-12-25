@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -57,6 +58,9 @@ public class AuthController {
 
     /** What the login page should offer. */
     public record Options(boolean signup, boolean demo) {
+    }
+
+    public record PasswordRequest(String current, String next) {
     }
 
     public record DemoStarted(Profile profile, UUID runId) {
@@ -109,6 +113,29 @@ public class AuthController {
         });
         wrongPasswords.reset(who);
         return loggedIn(HttpStatus.OK, userId, request).body(accounts.profile(userId));
+    }
+
+    @PostMapping("/password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changePassword(@AuthenticationPrincipal Caller caller, @RequestBody PasswordRequest body,
+            @CookieValue(name = "session", required = false) String token) {
+        if (caller == null || caller.userId() == null || token == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Log in first");
+        }
+        String who = caller.userId().toString();
+        if (wrongPasswords.isBlocked(who)) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many wrong passwords. Try again in 15 minutes.");
+        }
+        try {
+            if (!accounts.changePassword(caller.userId(), body.current(), body.next(), token)) {
+                wrongPasswords.count(who);
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your current password is wrong");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        wrongPasswords.reset(who);
     }
 
     /** Lets a visitor in without an account, in a new team with examples. */

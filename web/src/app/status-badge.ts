@@ -8,7 +8,7 @@ import { STATUS_TEXT, statusColor } from './format';
   host: { class: 'inline-flex items-center gap-2 font-semibold whitespace-nowrap' },
   template: `
     <span
-      class="size-4 shrink-0 rounded-full border-4 bg-white"
+      class="size-4 shrink-0 rounded-full border-4 bg-surface"
       [style.border-color]="color()"
     ></span>
     <span class="pt-0.5">{{ text() }}</span>

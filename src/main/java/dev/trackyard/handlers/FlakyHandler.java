@@ -26,10 +26,11 @@ public class FlakyHandler implements JobHandler {
     }
 
     @Override
-    public void run(Job job) throws Exception {
+    public Object run(Job job) throws Exception {
         int failures = json.readTree(job.payload()).path("failures").asInt(2);
         if (job.attempts() <= failures) {
             throw new IllegalStateException("Planned failure " + job.attempts() + " of " + failures);
         }
+        return null;
     }
 }

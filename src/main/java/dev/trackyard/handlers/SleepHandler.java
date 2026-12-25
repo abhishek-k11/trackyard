@@ -2,10 +2,11 @@ package dev.trackyard.handlers;
 
 import dev.trackyard.job.Job;
 import dev.trackyard.worker.JobHandler;
+import java.util.Map;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Demo job that takes a while, for trying out crashes. Payload: {"seconds": 30} */
+/** Demo job that takes a while and returns what you tell it to. Payload: {"seconds": 30, "result": {"rows": 5}} */
 @Component
 public class SleepHandler implements JobHandler {
 
@@ -26,7 +27,8 @@ public class SleepHandler implements JobHandler {
     }
 
     @Override
-    public void run(Job job) throws Exception {
+    public Object run(Job job) throws Exception {
         Thread.sleep(json.readTree(job.payload()).path("seconds").asInt(5) * 1000L);
+        return json.readValue(job.payload(), Object.class) instanceof Map<?, ?> fields ? fields.get("result") : null;
     }
 }

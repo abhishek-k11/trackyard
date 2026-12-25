@@ -1,10 +1,23 @@
 # Trackyard
 
+[![Tests](https://github.com/abhishek-k11/trackyard/actions/workflows/ci.yml/badge.svg)](https://github.com/abhishek-k11/trackyard/actions/workflows/ci.yml)
+
 A distributed job engine, named after the yard where trains are sorted and sent down the right track. Apps hand it slow work through an API, and a pool of workers runs that work reliably, even when a worker crashes halfway.
 
 Jobs can run alone or as steps of a workflow, in order or side by side. The queue is built from scratch on PostgreSQL, with no scheduler library.
 
 A web dashboard shows everything live, and has a visual builder where you draw workflows like a transit map.
+
+![The front page, where you can crash a worker and watch its job survive](docs/home.png)
+
+![A workflow run, with a map of its steps and a timeline](docs/run.png)
+
+- **Survives crashes.** If a worker dies, another one takes over its jobs within about 25 seconds.
+- **Fast.** 8,184 jobs per second on a laptop with 4 workers, and each job ran exactly once ([load test](#load-test)).
+- **Workflows** with parallel steps, schedules, retries, and steps that use each other's results.
+- **AI help (optional)** that explains why a job failed and what to do.
+- **Live dashboard** with accounts, teams and API keys.
+- **Tested** against a real PostgreSQL on every push, with metrics and alerts for Prometheus and Grafana.
 
 **Stack:** Java 25, Spring Boot 4.2, PostgreSQL 19, Flyway, Angular 22, Tailwind CSS 4, Foblex Flow, Prometheus, Grafana, k6, Docker
 
@@ -18,7 +31,7 @@ docker compose up --build
 
 This starts the database, the API with the dashboard, and two workers. The first build downloads libraries, so it takes a few minutes.
 
-Then open **http://localhost:8080** and create an account. The first person to sign up owns everything that was made before accounts existed. Everyone after that gets a team of their own, unless they use an invite link.
+Then open **http://localhost:8080** and create an account. The front page also has a small simulation where you can crash a worker. The first person to sign up owns everything that was made before accounts existed. Everyone after that gets a team of their own, unless they use an invite link.
 
 Under **Workflows** you can draw a workflow, run it and watch each step change colour.
 
@@ -72,6 +85,22 @@ $run = Invoke-RestMethod "http://localhost:8080/api/workflows/$($workflow.id)/ru
 
 Repeat the last line to watch it move.
 
+## Workflows
+
+![The builder, where you draw a workflow](docs/builder.png)
+
+**Do real work** with the job type `http.request`, which calls any web address:
+
+```json
+{"method": "POST", "url": "https://example.com/api/orders", "headers": {"X-Shop": "7"}, "body": {"item": 42}}
+```
+
+Answers such as 500 or 429 are tried again, and answers such as 404 fail at once. Every call sends the job's id as `Idempotency-Key`. Addresses inside your own network are refused, unless you set `TRACKYARD_HTTP_ALLOW_PRIVATE=true`. Headers are stored with the job and everyone in the team can read them, so be careful with secrets.
+
+**Use the result of an earlier step** by writing its name between double braces. `{{Fetch order}}` is the whole result, and `{{Fetch order.body.items.0}}` is a part of it.
+
+**Start by itself** at set times. Pick one in the builder, or send a cron schedule to the API: `"schedule": {"cron": "0 9 * * 1-5", "zone": "Asia/Kolkata"}`. A time is skipped while the last run is still going.
+
 ## API
 
 Every request needs a login or an API key, and only reaches the data of its own team.
@@ -82,14 +111,19 @@ Every request needs a login or an API key, and only reaches the data of its own 
 | `GET /api/jobs?status=DEAD&type=demo.flaky&limit=50` | Lists jobs, newest first |
 | `GET /api/jobs/{id}` | Shows one job |
 | `POST /api/jobs/{id}/retry` | Runs a dead job again |
+| `POST /api/jobs/{id}/cancel` | Stops a job that isn't finished |
+| `POST /api/jobs/{id}/explain` | Explains a failed job with AI, if there is a key |
 | `GET /api/stats` | Counts jobs by status |
 | `POST /api/workflows` | Saves a workflow |
 | `GET /api/workflows` | Lists workflows |
 | `GET /api/workflows/{id}` | Shows one workflow |
 | `PUT /api/workflows/{id}` | Changes a workflow. Runs that already started are not affected |
+| `DELETE /api/workflows/{id}` | Deletes a workflow and all its runs |
 | `POST /api/workflows/{id}/runs` | Starts a run |
 | `GET /api/workflows/{id}/runs` | Lists its runs, newest first |
-| `GET /api/runs/{id}` | Shows a run with every step |
+| `GET /api/runs/latest` | Shows the newest run of each workflow |
+| `GET /api/runs/{id}` | Shows a run with every step and its result |
+| `POST /api/runs/{id}/cancel` | Stops a run |
 | `GET /api/job-types` | Lists the job types you can use |
 | `GET /api/events` | Sends a `change` event whenever one of the team's jobs changes (Server-Sent Events) |
 | `GET /api/auth/options`, `POST /api/auth/demo` | Says if demos are on, and starts one (no login needed) |
@@ -119,8 +153,9 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 
 | Problem | Answer | Where |
 |---|---|---|
-| Two steps finish at the same moment | Updates to one run take turns, so the step after them always starts, once | `JobRepository.updateRun` |
+| Two steps finish at the same moment | Updates to one run take turns, so the step after them always starts, once | `JobRepository.lockRun` |
 | Two workers want the same job | `FOR UPDATE SKIP LOCKED` lets only one have it | `JobRepository.claim` |
+| PostgreSQL may run a subquery with `LIMIT` once per row, so a worker that asked for 3 jobs could get 50 | The jobs are chosen in a `MATERIALIZED` query, which runs once. A test forces the bad query plan | `JobRepository.claim`, `JobEngineTest` |
 | A worker crashes | Workers send a heartbeat every 5 seconds. After 20 seconds of silence, another worker takes the job back | `JobRepository.recoverAbandoned` |
 | A worker that only seemed dead comes back | Each run is identified by worker and attempt number, so an old run can't overwrite a newer one | `JobRepository.STILL_MINE` |
 | Dashboards and idle workers must react at once, but they are separate processes | `JobNews` sends `NOTIFY`, and `NewsListener` hears it. Dashboards get it through Server-Sent Events | `JobNews`, `ChangeFeed` |
@@ -129,12 +164,29 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 | Another website sends a request with your cookie | Changes need a CSRF token that other sites can't read | `SecurityConfig` |
 | Someone reads the database | Passwords use bcrypt. Sessions, API keys and invites are stored only as hashes | `Secrets` |
 | Is it healthy, and since when not? | Workers measure waiting time, run time and outcomes. Alerts watch the queue | `JobMetrics`, `QueueMetrics` |
+| Several workers see that a schedule is due | One of them locks the workflow, starts it and sets the next time in one transaction | `WorkflowRepository.startNextDue` |
+| Users make a worker call private machines | The address is looked up first, private ones are refused, and redirects aren't followed | `HttpHandler.checkAddress` |
+| Finished jobs fill up the database | They are deleted after 30 days, in small batches | `Cleanup` |
+| Job data may hold secrets, and error text may try to trick the AI | Secrets are hidden before anything is sent. The answer is only shown as text, and nothing acts on it | `Redactor`, `FailureHelper` |
 | A job hangs | It's interrupted after 10 minutes | `Worker.heartbeat` |
 | A worker is stopped for a deploy | It finishes its jobs or hands them back | `Worker.stop` |
 
 **Workflow steps are ordinary jobs**, so they get the same retries and crash recovery. If a step ends up `DEAD`, the steps after it are `CANCELLED`, other branches still finish, and the run is `FAILED`. Retrying the dead job continues the run from there.
 
 **Jobs run at least once, not exactly once.** If a worker crashes after doing the work but before saving the result, the job runs again. Handlers must be safe to repeat.
+
+## AI help with failures (optional)
+
+Trackyard works fully without this. With an API key, a failed job gets the button **Explain with AI**, which says what went wrong, the likely cause and what to do.
+
+1. Create a key in the [Claude Console](https://platform.claude.com). It needs credit on the account.
+2. Make a file named `.env` next to `docker-compose.yml`, or open the one you have, and add this line. Git ignores the file. On a server, use `deploy/.env` instead.
+   ```
+   TRACKYARD_AI_KEY=your-key
+   ```
+3. Start again: `docker compose up -d`, or `bash deploy/install.sh` on a server.
+
+It sends the error and the payload of that one job to Anthropic, and only when someone presses the button. Values that look like passwords or keys are hidden first, but it can't recognise every secret. Answers are saved, so asking again is free. It uses Claude Haiku 5.5, and `TRACKYARD_AI_MODEL` picks another model.
 
 ## Add your own job type
 
@@ -148,8 +200,9 @@ public class SendEmailHandler implements JobHandler {
     }
 
     @Override
-    public void run(Job job) throws Exception {
+    public Object run(Job job) throws Exception {
         // do the work; throw an exception if it fails
+        return Map.of("sent", true); // later steps can use this, or return null
     }
 }
 ```
@@ -245,15 +298,5 @@ The Grafana dashboard isn't public. To see it, run `ssh -L 3030:localhost:3030 u
 - Forgotten passwords can't be reset yet, because that needs an email service.
 - The limits on wrong passwords and new demos are kept in memory, so they reset on a restart.
 - The online setup makes no database backups. That's fine for a demo, but not for real data.
-- Steps can't pass data to each other yet, and workflows can't be deleted.
+- A result can be up to 64 KB, and the answer to a web call up to 24 KB.
 - A handler that ignores interrupts can't be stopped and keeps its slot.
-
-## Next steps
-
-1. ~~Job engine~~
-2. ~~Workflows: jobs that run in order or in parallel~~
-3. ~~Angular dashboard with a visual workflow builder~~
-4. ~~Accounts, teams and API keys~~
-5. ~~Load tests and monitoring~~
-6. Live demo
-7. AI failure helper

@@ -62,6 +62,7 @@ public class JobController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Unknown job type. Available types: " + handlers.types());
         }
+        demoLimits.checkType(caller, request.type());
         demoLimits.checkJobs(caller, 1);
         boolean noPayload = request.payload() == null || request.payload().isNull();
         JobRepository.AddResult result = jobs.add(caller.teamId(), new NewJob(
@@ -94,6 +95,15 @@ public class JobController {
         return jobs.revive(caller.teamId(), id).orElseThrow(() -> jobs.find(caller.teamId(), id).isEmpty()
                 ? notFound(id)
                 : new ResponseStatusException(HttpStatus.CONFLICT, "Only DEAD jobs can be retried"));
+    }
+
+    /** Stops a job that isn't finished. Workflow steps are cancelled with their run. */
+    @PostMapping("/jobs/{id}/cancel")
+    public Job cancel(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return jobs.cancel(caller.teamId(), id).orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.CONFLICT, get(caller, id).workflowRunId() == null
+                        ? "This job is already finished"
+                        : "This job is a workflow step. Cancel its run instead"));
     }
 
     @GetMapping("/stats")

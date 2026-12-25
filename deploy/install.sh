@@ -22,7 +22,9 @@ password=$(sed -n 's/^DB_PASSWORD=//p' "$env_file" 2>/dev/null || true)
 if [[ -z $password ]]; then
   password=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 fi
-(umask 077 && printf 'DOMAIN=%s\nDB_PASSWORD=%s\n' "$domain" "$password" >"$env_file")
+# Other settings in this file, such as TRACKYARD_AI_KEY, stay as they are
+others=$(grep -vE '^(DOMAIN|DB_PASSWORD)=' "$env_file" 2>/dev/null || true)
+(umask 077 && printf 'DOMAIN=%s\nDB_PASSWORD=%s\n%s\n' "$domain" "$password" "$others" >"$env_file")
 
 echo "Building and starting. The first time takes several minutes..."
 sudo docker compose --env-file "$env_file" -f docker-compose.yml -f deploy/compose.yml \

@@ -17,6 +17,7 @@ public record Job(
         Instant runAt,
         String idempotencyKey,
         String lockedBy,
+        @JsonRawValue String result,
         String lastError,
         Instant createdAt,
         Instant startedAt,
@@ -24,4 +25,9 @@ public record Job(
         UUID workflowRunId,
         String stepName,
         @JsonIgnore UUID teamId) {
+
+    public Job withPayload(String filled) {
+        return new Job(id, type, filled, status, priority, attempts, maxAttempts, runAt, idempotencyKey, lockedBy,
+                result, lastError, createdAt, startedAt, finishedAt, workflowRunId, stepName, teamId);
+    }
 }

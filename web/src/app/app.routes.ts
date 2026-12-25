@@ -4,7 +4,13 @@ import { AccountPage } from './pages/account';
 import { JobsPage } from './pages/jobs';
 
 export const routes: Routes = [
-  { path: '', pathMatch: 'full', redirectTo: 'jobs' },
+  {
+    path: '',
+    pathMatch: 'full',
+    title: 'Trackyard: background jobs that survive a crash',
+    loadComponent: () => import('./home/home').then((m) => m.HomePage),
+    canActivate: [loggedOut],
+  },
   {
     path: 'login',
     title: 'Log in | Trackyard',

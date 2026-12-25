@@ -17,10 +17,12 @@ public class DashboardController {
 
     private final ChangeFeed changes;
     private final JobHandlers handlers;
+    private final DemoLimits demoLimits;
 
-    public DashboardController(ChangeFeed changes, JobHandlers handlers) {
+    public DashboardController(ChangeFeed changes, JobHandlers handlers, DemoLimits demoLimits) {
         this.changes = changes;
         this.handlers = handlers;
+        this.demoLimits = demoLimits;
     }
 
     public record JobType(String type, @JsonRawValue String examplePayload) {
@@ -28,8 +30,8 @@ public class DashboardController {
 
     @GetMapping("/api/job-types")
     @ResponseBody
-    public List<JobType> jobTypes() {
-        return handlers.types().stream().sorted()
+    public List<JobType> jobTypes(@AuthenticationPrincipal Caller caller) {
+        return handlers.types().stream().filter(type -> demoLimits.allows(caller, type)).sorted()
                 .map(type -> new JobType(type, handlers.get(type).examplePayload()))
                 .toList();
     }

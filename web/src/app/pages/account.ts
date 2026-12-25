@@ -18,7 +18,7 @@ import { errorMessage } from '../live';
         <p class="mt-2">New here? <a class="link" routerLink="/signup">Create an account</a></p>
       }
       @if (options()?.demo && !invite()) {
-        <section class="border-route mt-5 border-l-4 bg-white p-5">
+        <section class="border-route mt-5 border-l-4 bg-surface p-5">
           <h2>Just looking?</h2>
           <p class="mt-1">
             Get your own demo with a workflow that is already running. No account needed.
@@ -32,7 +32,7 @@ import { errorMessage } from '../live';
         <p role="alert" class="problem mt-4">{{ text }}</p>
       }
       <form
-        class="border-rule mt-5 grid gap-4 rounded-lg border bg-white p-5"
+        class="border-rule mt-5 grid gap-4 rounded-lg border bg-surface p-5"
         (submit)="send($event, email.value, password.value)"
       >
         <label>

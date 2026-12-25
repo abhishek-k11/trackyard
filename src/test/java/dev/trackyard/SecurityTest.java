@@ -126,6 +126,8 @@ class SecurityTest {
         assertEquals(200, visitor.get("/api/runs/" + field(started, "runId")).statusCode());
         assertEquals(404, ann.get("/api/runs/" + field(started, "runId")).statusCode());
         assertEquals(403, visitor.post("/api/team/invites", "").statusCode());
+        assertEquals(403, visitor.post("/api/jobs", "{\"type\":\"http.request\"}").statusCode());
+        assertTrue(visitor.get("/api/help").body().contains("OFF"));
 
         String step = "{\"name\":\"s%d\",\"type\":\"demo.sleep\",\"payload\":{\"seconds\":0}}";
         String steps = IntStream.range(0, 100).mapToObj(step::formatted).collect(Collectors.joining(","));
@@ -134,6 +136,49 @@ class SecurityTest {
             assertEquals(201, visitor.post("/api/workflows/" + workflow + "/runs", "").statusCode());
         }
         assertEquals(429, visitor.post("/api/workflows/" + workflow + "/runs", "").statusCode());
+    }
+
+    @Test
+    void schedulesAreCheckedAndWorkflowsCanBeDeleted() throws Exception {
+        String workflow = """
+                {"name":"nightly","steps":[{"name":"a","type":"demo.sleep","payload":{"seconds":30}}],
+                 "schedule":{"cron":"%s","zone":"Asia/Kolkata"}}""";
+        assertEquals(400, ann.post("/api/workflows", workflow.formatted("every night")).statusCode());
+        HttpResponse<String> created = ann.post("/api/workflows", workflow.formatted("0 3 * * *"));
+        assertEquals(201, created.statusCode());
+        field(created, "nextRunAt");
+
+        String path = "/api/workflows/" + field(created, "id");
+        String run = "/api/runs/" + field(ann.post(path + "/runs", ""), "id");
+        assertEquals(404, bob.post(run + "/cancel", "").statusCode());
+        assertEquals("CANCELLED", field(ann.post(run + "/cancel", ""), "status"));
+        assertEquals(409, ann.post(run + "/cancel", "").statusCode());
+        assertEquals(404, bob.delete(path).statusCode());
+        assertEquals(204, ann.delete(path).statusCode());
+        assertEquals(404, ann.get(run).statusCode());
+    }
+
+    @Test
+    void aiHelpIsOptional() throws Exception {
+        assertTrue(ann.get("/api/help").body().contains("NO_KEY"));
+        String job = "/api/jobs/" + field(ann.post("/api/jobs",
+                "{\"type\":\"demo.flaky\",\"payload\":{\"failures\":1},\"maxAttempts\":1}"), "id");
+        for (int i = 0; i < 100 && !ann.get(job).body().contains("DEAD"); i++) {
+            Thread.sleep(100);
+        }
+        HttpResponse<String> answer = ann.post(job + "/explain", "");
+        assertEquals(409, answer.statusCode());
+        assertTrue(answer.body().contains("TRACKYARD_AI_KEY"));
+        assertEquals(404, bob.post(job + "/explain", "").statusCode());
+    }
+
+    @Test
+    void onlyTheOwnerOfAPasswordCanChangeIt() throws Exception {
+        String change = "{\"current\":\"%s\",\"next\":\"a better password\"}";
+        assertEquals(401, new Browser().post("/api/auth/password", change.formatted("x")).statusCode());
+        assertEquals(403, ann.post("/api/auth/password", change.formatted("wrong one")).statusCode());
+        assertEquals(204, ann.post("/api/auth/password", change.formatted("correct horse battery")).statusCode());
+        assertEquals(200, ann.get("/api/jobs").statusCode());
     }
 
     @Test
@@ -175,8 +220,15 @@ class SecurityTest {
         }
 
         HttpResponse<String> post(String path, String body) throws Exception {
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofString(body))
-                    .header("Content-Type", "application/json");
+            return change(HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json"));
+        }
+
+        HttpResponse<String> delete(String path) throws Exception {
+            return change(HttpRequest.newBuilder(uri(path)).DELETE());
+        }
+
+        private HttpResponse<String> change(HttpRequest.Builder request) throws Exception {
             if (sendCsrf && apiKey == null) {
                 get("/api/auth/me"); // sets the cookie
                 request.header("X-XSRF-TOKEN", cookie("XSRF-TOKEN").getValue());

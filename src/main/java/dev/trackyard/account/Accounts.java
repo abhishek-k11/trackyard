@@ -56,10 +56,7 @@ public class Accounts {
         String team = clean(teamName);
         require(address.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+") && address.length() <= 254,
                 "Enter a valid email address");
-        require(password != null && password.length() >= MIN_PASSWORD_LENGTH,
-                "Use a password with at least " + MIN_PASSWORD_LENGTH + " characters");
-        require(password.getBytes(StandardCharsets.UTF_8).length <= MAX_PASSWORD_BYTES,
-                "Use a password with at most " + MAX_PASSWORD_BYTES + " characters");
+        checkNewPassword(password);
         require(invite != null || (!team.isEmpty() && team.length() <= 100),
                 "Enter a team name with up to 100 characters");
         String hash = passwords.encode(password);
@@ -71,6 +68,34 @@ public class Accounts {
                     RETURNING id
                     """, UUID.class, teamId, address, hash, invite == null);
         });
+    }
+
+    private static void checkNewPassword(String password) {
+        require(password != null && password.length() >= MIN_PASSWORD_LENGTH,
+                "Use a password with at least " + MIN_PASSWORD_LENGTH + " characters");
+        require(password.getBytes(StandardCharsets.UTF_8).length <= MAX_PASSWORD_BYTES,
+                "Use a password with at most " + MAX_PASSWORD_BYTES + " characters");
+    }
+
+    /**
+     * Changes a password and ends every session but this one, so someone who
+     * knew the old password is out.
+     *
+     * @throws IllegalArgumentException if the new password isn't good enough
+     */
+    public boolean changePassword(UUID userId, String current, String next, String sessionToken) {
+        checkNewPassword(next);
+        String email = profile(userId).email();
+        if (checkPassword(email, current).isEmpty()) {
+            return false;
+        }
+        String hash = passwords.encode(next);
+        transaction.executeWithoutResult(status -> {
+            jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?", hash, userId);
+            jdbc.update("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+                    userId, Secrets.hash(sessionToken));
+        });
+        return true;
     }
 
     /** Makes a demo team with one person, who can't log in again later. */
