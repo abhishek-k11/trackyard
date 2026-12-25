@@ -1,0 +1,46 @@
+name: trackyard
+
+# Ports are open only to this computer (127.0.0.1), because there is no login yet.
+services:
+  db:
+    image: postgres:19
+    environment:
+      POSTGRES_DB: trackyard
+      POSTGRES_USER: trackyard
+      POSTGRES_PASSWORD: trackyard
+    ports:
+      - "127.0.0.1:5433:5432" # 5433, so it can run next to another PostgreSQL
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U trackyard"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: .
+    image: trackyard
+    environment: &app
+      DB_URL: jdbc:postgresql://db:5432/trackyard
+      TRACKYARD_WORKER_ENABLED: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: .
+    image: trackyard
+    environment:
+      <<: *app
+      TRACKYARD_WORKER_ENABLED: "true"
+    deploy:
+      replicas: 2
+    stop_grace_period: 30s # longer than the worker's own 20 second shutdown
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db:

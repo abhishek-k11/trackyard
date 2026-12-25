@@ -1,0 +1,104 @@
+package dev.trackyard.api;
+
+import dev.trackyard.worker.JobHandlers;
+import dev.trackyard.workflow.Step;
+import dev.trackyard.workflow.StepRules;
+import dev.trackyard.workflow.Workflow;
+import dev.trackyard.workflow.WorkflowRepository;
+import dev.trackyard.workflow.WorkflowRun;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api")
+public class WorkflowController {
+
+    private final WorkflowRepository workflows;
+    private final JobHandlers handlers;
+
+    public WorkflowController(WorkflowRepository workflows, JobHandlers handlers) {
+        this.workflows = workflows;
+        this.handlers = handlers;
+    }
+
+    public record WorkflowRequest(@NotBlank @Size(max = 200) String name, @NotNull List<Step> steps) {
+    }
+
+    @PostMapping("/workflows")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Workflow create(@Valid @RequestBody WorkflowRequest request) {
+        checkSteps(request);
+        return workflows.create(request.name(), request.steps()).orElseThrow(WorkflowController::nameTaken);
+    }
+
+    /** Changes a workflow. Runs that already started are not affected. */
+    @PutMapping("/workflows/{id}")
+    public Workflow update(@PathVariable UUID id, @Valid @RequestBody WorkflowRequest request) {
+        checkSteps(request);
+        try {
+            return workflows.update(id, request.name(), request.steps())
+                    .orElseThrow(() -> notFound("workflow", id));
+        } catch (DuplicateKeyException e) {
+            throw nameTaken();
+        }
+    }
+
+    @GetMapping("/workflows")
+    public List<Workflow> list() {
+        return workflows.list();
+    }
+
+    @GetMapping("/workflows/{id}")
+    public Workflow get(@PathVariable UUID id) {
+        return workflows.find(id).orElseThrow(() -> notFound("workflow", id));
+    }
+
+    /** Starts the workflow and returns the new run straight away. */
+    @PostMapping("/workflows/{id}/runs")
+    @ResponseStatus(HttpStatus.CREATED)
+    public WorkflowRun start(@PathVariable UUID id) {
+        return getRun(workflows.start(get(id)));
+    }
+
+    @GetMapping("/workflows/{id}/runs")
+    public List<WorkflowRun> listRuns(@PathVariable UUID id) {
+        return workflows.listRuns(get(id).id());
+    }
+
+    /** Shows a run with the state of every step. */
+    @GetMapping("/runs/{id}")
+    public WorkflowRun getRun(@PathVariable UUID id) {
+        return workflows.findRun(id).orElseThrow(() -> notFound("run", id));
+    }
+
+    private void checkSteps(WorkflowRequest request) {
+        try {
+            StepRules.check(request.steps(), handlers.types());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    private static ResponseStatusException nameTaken() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "A workflow with this name already exists");
+    }
+
+    private static ResponseStatusException notFound(String what, UUID id) {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "No " + what + " with id " + id);
+    }
+}

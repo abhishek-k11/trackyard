@@ -1,0 +1,299 @@
+package dev.trackyard.job;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.IntSupplier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * The queue itself. It uses plain SQL because the locking matters here.
+ *
+ * <p>All times come from the database clock, so workers on machines with
+ * slightly different clocks still agree.
+ */
+@Repository
+public class JobRepository {
+
+    private static final int MAX_ERROR_LENGTH = 4000;
+
+    /**
+     * True only for the exact run that a worker claimed. If the job was taken
+     * away and started again, even by the same worker, the attempt number has
+     * changed and the old run can no longer touch it.
+     */
+    private static final String STILL_MINE =
+            " WHERE id = ? AND status = 'RUNNING' AND locked_by = ? AND attempts = ?";
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transaction;
+
+    public JobRepository(JdbcTemplate jdbc, TransactionTemplate transaction) {
+        this.jdbc = jdbc;
+        this.transaction = transaction;
+    }
+
+    public record AddResult(Job job, boolean created) {
+    }
+
+    /** Adds a job, or returns the existing one if its idempotency key was already used. */
+    public AddResult add(NewJob job) {
+        List<Job> added = jdbc.query("""
+                INSERT INTO jobs (type, payload, priority, max_attempts, run_at, idempotency_key)
+                VALUES (?, ?::jsonb, ?, ?, coalesce(?::timestamptz, now()), ?)
+                ON CONFLICT (team_id, idempotency_key) DO NOTHING
+                RETURNING *
+                """, JobRepository::toJob,
+                job.type(), job.payload(), job.priority(), job.maxAttempts(),
+                job.runAt() == null ? null : Timestamp.from(job.runAt()), job.idempotencyKey());
+        if (!added.isEmpty()) {
+            return new AddResult(added.getFirst(), true);
+        }
+        Job existing = jdbc.query("SELECT * FROM jobs WHERE idempotency_key = ?",
+                JobRepository::toJob, job.idempotencyKey()).getFirst();
+        return new AddResult(existing, false);
+    }
+
+    /**
+     * Takes up to {@code limit} waiting jobs for this worker.
+     *
+     * <p>FOR UPDATE locks the chosen rows, and SKIP LOCKED makes other workers
+     * step over them instead of waiting. That is what stops two workers from
+     * taking the same job.
+     */
+    public List<Job> claim(String workerId, int limit) {
+        return jdbc.query("""
+                UPDATE jobs
+                SET status = 'RUNNING', attempts = attempts + 1, locked_by = ?,
+                    heartbeat_at = now(), started_at = now()
+                WHERE id IN (
+                    SELECT id FROM jobs
+                    WHERE status = 'PENDING' AND run_at <= now()
+                    ORDER BY priority DESC, run_at
+                    LIMIT ?
+                    FOR UPDATE SKIP LOCKED)
+                RETURNING *
+                """, JobRepository::toJob, workerId, limit);
+    }
+
+    /** Says "still working on it". Returns false if the job is no longer ours. */
+    public boolean heartbeat(Job job) {
+        return jdbc.update("UPDATE jobs SET heartbeat_at = now()" + STILL_MINE,
+                job.id(), job.lockedBy(), job.attempts()) == 1;
+    }
+
+    public boolean complete(Job job) {
+        return finish(job, () -> jdbc.update("""
+                UPDATE jobs
+                SET status = 'COMPLETED', finished_at = now(), locked_by = NULL,
+                    heartbeat_at = NULL, last_error = NULL
+                """ + STILL_MINE, job.id(), job.lockedBy(), job.attempts()));
+    }
+
+    /** Queues the job to run again after the delay. */
+    public boolean retryLater(Job job, String error, Duration delay) {
+        return jdbc.update("""
+                UPDATE jobs
+                SET status = 'PENDING', run_at = now() + ? * interval '1 millisecond',
+                    locked_by = NULL, heartbeat_at = NULL, last_error = ?
+                """ + STILL_MINE,
+                delay.toMillis(), clean(error), job.id(), job.lockedBy(), job.attempts()) == 1;
+    }
+
+    /** Gives up on the job and moves it to the dead-letter list. */
+    public boolean bury(Job job, String error) {
+        return finish(job, () -> jdbc.update("""
+                UPDATE jobs
+                SET status = 'DEAD', finished_at = now(), locked_by = NULL,
+                    heartbeat_at = NULL, last_error = ?
+                """ + STILL_MINE, clean(error), job.id(), job.lockedBy(), job.attempts()));
+    }
+
+    /**
+     * Saves a final result. For a workflow step, the steps after it are updated
+     * in the same transaction, so a crash can't leave a run half updated.
+     */
+    private boolean finish(Job job, IntSupplier save) {
+        if (job.workflowRunId() == null) {
+            return save.getAsInt() == 1;
+        }
+        return transaction.execute(status -> {
+            boolean saved = save.getAsInt() == 1;
+            if (saved) {
+                updateRun(job.workflowRunId());
+            }
+            return saved;
+        });
+    }
+
+    /**
+     * Works out what a workflow run should do next, from the state of its steps:
+     * which steps can start, which never will, and whether the run is over.
+     *
+     * <p>Call it inside a transaction. Locking the run first makes steps that
+     * finish at the same moment take turns. Without that, two parents could each
+     * think the other is still running, and the step after them would never start.
+     */
+    public void updateRun(UUID runId) {
+        jdbc.queryForObject("SELECT id FROM workflow_runs WHERE id = ? FOR UPDATE", UUID.class, runId);
+        jdbc.update("""
+                WITH RECURSIVE after_dead AS (
+                    SELECT d.job_id
+                    FROM job_dependencies d JOIN jobs parent ON parent.id = d.depends_on
+                    WHERE parent.workflow_run_id = ? AND parent.status = 'DEAD'
+                    UNION
+                    SELECT d.job_id
+                    FROM job_dependencies d JOIN after_dead ON after_dead.job_id = d.depends_on)
+                UPDATE jobs
+                SET run_at = now(), status = CASE
+                    WHEN id IN (SELECT job_id FROM after_dead) THEN 'CANCELLED'
+                    WHEN EXISTS (
+                        SELECT 1 FROM job_dependencies d JOIN jobs parent ON parent.id = d.depends_on
+                        WHERE d.job_id = jobs.id AND parent.status <> 'COMPLETED') THEN 'BLOCKED'
+                    ELSE 'PENDING' END
+                WHERE workflow_run_id = ? AND status IN ('BLOCKED', 'CANCELLED')
+                """, runId, runId);
+        jdbc.update("""
+                UPDATE workflow_runs run
+                SET status = steps.status, finished_at = CASE WHEN steps.status <> 'RUNNING' THEN now() END
+                FROM (SELECT CASE
+                          WHEN bool_or(status IN ('BLOCKED', 'PENDING', 'RUNNING')) THEN 'RUNNING'
+                          WHEN bool_or(status = 'DEAD') THEN 'FAILED'
+                          ELSE 'COMPLETED' END AS status
+                      FROM jobs WHERE workflow_run_id = ?) steps
+                WHERE run.id = ?
+                """, runId, runId);
+    }
+
+    /** Hands a job back because this worker is shutting down. It doesn't count as an attempt. */
+    public boolean release(Job job) {
+        return jdbc.update("""
+                UPDATE jobs
+                SET status = 'PENDING', attempts = attempts - 1, run_at = now(),
+                    locked_by = NULL, heartbeat_at = NULL
+                """ + STILL_MINE, job.id(), job.lockedBy(), job.attempts()) == 1;
+    }
+
+    /**
+     * Takes jobs back from workers that stopped sending heartbeats. The lost run
+     * counts as an attempt, so a job that keeps crashing its worker ends up DEAD
+     * instead of crashing workers forever.
+     */
+    public List<Job> recoverAbandoned(Duration silentFor) {
+        return transaction.execute(status -> {
+            List<Job> recovered = takeBackAbandoned(silentFor);
+            recovered.stream()
+                    .filter(job -> job.status() == JobStatus.DEAD)
+                    .map(Job::workflowRunId)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .sorted() // always lock runs in the same order, so two workers can't deadlock
+                    .forEach(this::updateRun);
+            return recovered;
+        });
+    }
+
+    private List<Job> takeBackAbandoned(Duration silentFor) {
+        return jdbc.query("""
+                UPDATE jobs
+                SET status = CASE WHEN attempts >= max_attempts THEN 'DEAD' ELSE 'PENDING' END,
+                    finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
+                    run_at = now(),
+                    last_error = 'Worker ' || locked_by || ' stopped responding',
+                    locked_by = NULL, heartbeat_at = NULL
+                WHERE id IN (
+                    SELECT id FROM jobs
+                    WHERE status = 'RUNNING' AND heartbeat_at < now() - ? * interval '1 millisecond'
+                    FOR UPDATE SKIP LOCKED)
+                RETURNING *
+                """, JobRepository::toJob, silentFor.toMillis());
+    }
+
+    /**
+     * Gives a dead job a fresh set of attempts. Empty if the job isn't dead. In
+     * a workflow, this also brings back the steps that were cancelled after it.
+     */
+    public Optional<Job> revive(UUID id) {
+        return transaction.execute(status -> {
+            Optional<Job> revived = resetDead(id);
+            revived.map(Job::workflowRunId).ifPresent(this::updateRun);
+            return revived;
+        });
+    }
+
+    private Optional<Job> resetDead(UUID id) {
+        return jdbc.query("""
+                UPDATE jobs
+                SET status = 'PENDING', attempts = 0, run_at = now(), finished_at = NULL
+                WHERE id = ? AND status = 'DEAD'
+                RETURNING *
+                """, JobRepository::toJob, id).stream().findFirst();
+    }
+
+    public Optional<Job> find(UUID id) {
+        return jdbc.query("SELECT * FROM jobs WHERE id = ?", JobRepository::toJob, id)
+                .stream().findFirst();
+    }
+
+    /** Newest jobs first. A null filter matches everything. */
+    public List<Job> list(JobStatus status, String type, int limit) {
+        String statusName = status == null ? null : status.name();
+        return jdbc.query("""
+                SELECT * FROM jobs
+                WHERE (?::text IS NULL OR status = ?) AND (?::text IS NULL OR type = ?)
+                ORDER BY created_at DESC
+                LIMIT ?
+                """, JobRepository::toJob, statusName, statusName, type, type, limit);
+    }
+
+    public Map<JobStatus, Long> countByStatus() {
+        Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
+        for (JobStatus status : JobStatus.values()) {
+            counts.put(status, 0L);
+        }
+        jdbc.query("SELECT status, count(*) AS total FROM jobs GROUP BY status",
+                (rs, row) -> counts.put(JobStatus.valueOf(rs.getString("status")), rs.getLong("total")));
+        return counts;
+    }
+
+    /** PostgreSQL text can't hold a zero character, and one must not stop a failure being saved. */
+    private static String clean(String error) {
+        String text = error.replace("\0", "");
+        return text.length() <= MAX_ERROR_LENGTH ? text : text.substring(0, MAX_ERROR_LENGTH);
+    }
+
+    private static Job toJob(ResultSet rs, int row) throws SQLException {
+        return new Job(
+                rs.getObject("id", UUID.class),
+                rs.getString("type"),
+                rs.getString("payload"),
+                JobStatus.valueOf(rs.getString("status")),
+                rs.getInt("priority"),
+                rs.getInt("attempts"),
+                rs.getInt("max_attempts"),
+                instant(rs, "run_at"),
+                rs.getString("idempotency_key"),
+                rs.getString("locked_by"),
+                rs.getString("last_error"),
+                instant(rs, "created_at"),
+                instant(rs, "started_at"),
+                instant(rs, "finished_at"),
+                rs.getObject("workflow_run_id", UUID.class),
+                rs.getString("step_name"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
+    }
+}

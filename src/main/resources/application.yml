@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: trackyard
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/trackyard}
+    username: ${DB_USER:trackyard}
+    password: ${DB_PASSWORD:trackyard}
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+# Worker settings and their defaults are in WorkerProperties.java.
+# Override them here or with variables such as TRACKYARD_WORKER_CONCURRENCY=20.

@@ -1,0 +1,169 @@
+# Trackyard
+
+A distributed job engine, named after the yard where trains are sorted and sent down the right track. Apps hand it slow work through an API, and a pool of workers runs that work reliably, even when a worker crashes halfway.
+
+Jobs can run alone or as steps of a workflow, in order or side by side. The queue is built from scratch on PostgreSQL, with no scheduler library.
+
+A web dashboard shows everything live, and has a visual builder where you draw workflows like a transit map.
+
+**Stack:** Java 25, Spring Boot 4.2, PostgreSQL 19, Flyway, Angular 22, Tailwind CSS 4, Foblex Flow, Docker
+
+## Run it
+
+You only need Docker Desktop.
+
+```powershell
+docker compose up --build
+```
+
+This starts the database, the API with the dashboard, and two workers. The first build downloads libraries, so it takes a few minutes.
+
+Then open **http://localhost:8080**. Under **Workflows** you can draw a workflow, run it and watch each step change colour.
+
+## Try the API (PowerShell)
+
+Add a job, then look at it:
+
+```powershell
+$job = Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":5}}'
+Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)"
+```
+
+**Retries:** this job fails twice, then works. It takes about 40 seconds (waits of 10 and 30).
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.flaky","payload":{"failures":2}}'
+```
+
+**Crash recovery:** start a 60-second job and kill the worker that has it.
+
+```powershell
+$job = Invoke-RestMethod http://localhost:8080/api/jobs -Method Post -ContentType application/json -Body '{"type":"demo.sleep","payload":{"seconds":60}}'
+Start-Sleep 2
+$worker = (Invoke-RestMethod "http://localhost:8080/api/jobs/$($job.id)").lockedBy
+docker kill ($worker.Split('-')[0])
+```
+
+Within about 25 seconds the other worker logs `Recovered job` and starts it again. Bring the killed worker back with `docker compose up -d`.
+
+**Workflows:** `b` and `c` run side by side after `a`, and `d` waits for both.
+
+```powershell
+$body = @'
+{"name": "diamond", "steps": [
+  {"name": "a", "type": "demo.sleep", "payload": {"seconds": 3}},
+  {"name": "b", "type": "demo.sleep", "payload": {"seconds": 5}, "dependsOn": ["a"]},
+  {"name": "c", "type": "demo.flaky", "payload": {"failures": 1}, "dependsOn": ["a"]},
+  {"name": "d", "type": "demo.sleep", "payload": {"seconds": 1}, "dependsOn": ["b", "c"]}
+]}
+'@
+$workflow = Invoke-RestMethod http://localhost:8080/api/workflows -Method Post -ContentType application/json -Body $body
+$run = Invoke-RestMethod "http://localhost:8080/api/workflows/$($workflow.id)/runs" -Method Post
+(Invoke-RestMethod "http://localhost:8080/api/runs/$($run.id)").steps | Format-Table name, status, attempts
+```
+
+Repeat the last line to watch it move.
+
+## API
+
+| Request | What it does |
+|---|---|
+| `POST /api/jobs` | Adds a job |
+| `GET /api/jobs?status=DEAD&type=demo.flaky&limit=50` | Lists jobs, newest first |
+| `GET /api/jobs/{id}` | Shows one job |
+| `POST /api/jobs/{id}/retry` | Runs a dead job again |
+| `GET /api/stats` | Counts jobs by status |
+| `POST /api/workflows` | Saves a workflow |
+| `GET /api/workflows` | Lists workflows |
+| `GET /api/workflows/{id}` | Shows one workflow |
+| `PUT /api/workflows/{id}` | Changes a workflow. Runs that already started are not affected |
+| `POST /api/workflows/{id}/runs` | Starts a run |
+| `GET /api/workflows/{id}/runs` | Lists its runs, newest first |
+| `GET /api/runs/{id}` | Shows a run with every step |
+| `GET /api/job-types` | Lists the job types you can use |
+| `GET /api/events` | Sends a `change` event whenever a job changes (Server-Sent Events) |
+
+Fields for a new job. Only `type` is required.
+
+| Field | Meaning |
+|---|---|
+| `type` | Which handler runs it |
+| `payload` | Any JSON for the handler |
+| `priority` | Higher goes first (default 0) |
+| `maxAttempts` | 1 to 20 (default 4) |
+| `runAt` | Don't start before this time, such as `2027-01-01T09:00:00Z` |
+| `idempotencyKey` | Sending the same key again returns the first job instead of adding another |
+
+## How it works
+
+```
+        add                  claim, heartbeat, save result
+App ---------> API ---> PostgreSQL <------------------ Workers (1, 2, 3...)
+```
+
+A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `PENDING` with a longer wait each time, and to `DEAD` when it runs out of attempts.
+
+| Problem | Answer | Where |
+|---|---|---|
+| Two steps finish at the same moment | Updates to one run take turns, so the step after them always starts, once | `JobRepository.updateRun` |
+| Two workers want the same job | `FOR UPDATE SKIP LOCKED` lets only one have it | `JobRepository.claim` |
+| A worker crashes | Workers send a heartbeat every 5 seconds. After 20 seconds of silence, another worker takes the job back | `JobRepository.recoverAbandoned` |
+| A worker that only seemed dead comes back | Each run is identified by worker and attempt number, so an old run can't overwrite a newer one | `JobRepository.STILL_MINE` |
+| Dashboards must update at once, but workers are separate processes | A database trigger sends `NOTIFY`, the API listens and tells the browsers through Server-Sent Events | `ChangeFeed` |
+| A job hangs | It's interrupted after 10 minutes | `Worker.heartbeat` |
+| A worker is stopped for a deploy | It finishes its jobs or hands them back | `Worker.stop` |
+
+**Workflow steps are ordinary jobs**, so they get the same retries and crash recovery. If a step ends up `DEAD`, the steps after it are `CANCELLED`, other branches still finish, and the run is `FAILED`. Retrying the dead job continues the run from there.
+
+**Jobs run at least once, not exactly once.** If a worker crashes after doing the work but before saving the result, the job runs again. Handlers must be safe to repeat.
+
+## Add your own job type
+
+```java
+@Component
+public class SendEmailHandler implements JobHandler {
+
+    @Override
+    public String type() {
+        return "email.send";
+    }
+
+    @Override
+    public void run(Job job) throws Exception {
+        // do the work; throw an exception if it fails
+    }
+}
+```
+
+## Develop
+
+With JDK 25 and Maven installed, run only the database in Docker:
+
+```powershell
+docker compose up -d db
+mvn spring-boot:run
+```
+
+For the dashboard, use Node.js 24 or newer. It runs on http://localhost:4200 and reloads when you change the code:
+
+```powershell
+cd web
+npm install
+npm start
+```
+
+Run the tests with `mvn test`. They start their own PostgreSQL, so Docker must be running.
+
+## Known limits
+
+- There is no login yet, so the ports are only open to your own computer. Don't put it online before adding one.
+- Steps can't pass data to each other yet, and workflows can't be deleted.
+- A handler that ignores interrupts can't be stopped and keeps its slot.
+
+## Next steps
+
+1. ~~Job engine~~
+2. ~~Workflows: jobs that run in order or in parallel~~
+3. ~~Angular dashboard with a visual workflow builder~~
+4. Load tests, monitoring and a live demo
+5. AI failure helper

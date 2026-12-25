@@ -1,0 +1,45 @@
+package dev.trackyard.api;
+
+import com.fasterxml.jackson.annotation.JsonRawValue;
+import dev.trackyard.live.ChangeFeed;
+import dev.trackyard.worker.JobHandlers;
+import java.util.List;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+/** What only the web dashboard needs. */
+@Controller
+public class DashboardController {
+
+    private final ChangeFeed changes;
+    private final JobHandlers handlers;
+
+    public DashboardController(ChangeFeed changes, JobHandlers handlers) {
+        this.changes = changes;
+        this.handlers = handlers;
+    }
+
+    public record JobType(String type, @JsonRawValue String examplePayload) {
+    }
+
+    @GetMapping("/api/job-types")
+    @ResponseBody
+    public List<JobType> jobTypes() {
+        return handlers.types().stream().sorted()
+                .map(type -> new JobType(type, handlers.get(type).examplePayload()))
+                .toList();
+    }
+
+    @GetMapping("/api/events")
+    public SseEmitter events() {
+        return changes.subscribe();
+    }
+
+    /** The dashboard is one page, so its addresses all open index.html. */
+    @GetMapping({"/jobs", "/workflows", "/workflows/{id}", "/runs/{id}"})
+    public String page() {
+        return "forward:/index.html";
+    }
+}

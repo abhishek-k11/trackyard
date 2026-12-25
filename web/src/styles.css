@@ -1,0 +1,115 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/overpass';
+
+/* The look comes from transit maps: thick lines, ring-shaped stations, and a
+   colour that always means the same thing. */
+/* "static" keeps every colour, also those that are only used from TypeScript. */
+@theme static {
+  --font-sans: 'Overpass Variable', system-ui, sans-serif;
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-ground: #f1f5f8;
+  --color-ink: #10243e;
+  --color-soft: #51647b;
+  --color-rule: #cfd9e2;
+  --color-route: #1b5fd9;
+  --color-blocked: #8494a6;
+  --color-pending: #e0a100;
+  --color-running: #1b5fd9;
+  --color-completed: #14845a;
+  --color-dead: #cc2f45;
+  --color-cancelled: #a9b5c1;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    @apply bg-ground text-ink font-sans;
+  }
+  h1 {
+    @apply text-3xl font-extrabold tracking-tight;
+  }
+  h2 {
+    @apply text-lg font-bold;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-route);
+    outline-offset: 2px;
+  }
+  button,
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+  label {
+    @apply block font-semibold;
+  }
+}
+
+@layer components {
+  .button {
+    @apply border-ink inline-flex min-h-10 items-center rounded-full border-2 bg-white px-4 pt-0.5 font-bold;
+  }
+  .button:hover:enabled,
+  a.button:hover {
+    @apply bg-ground;
+  }
+  .button.primary {
+    @apply bg-ink text-white;
+  }
+  .button.primary:hover:enabled,
+  a.button.primary:hover {
+    @apply bg-route border-route;
+  }
+  .link {
+    @apply text-route font-semibold underline underline-offset-3;
+  }
+  .field {
+    @apply border-soft mt-1 block w-full rounded-md border bg-white px-3 pt-2.5 pb-2 font-normal;
+  }
+  textarea.field {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.875rem;
+  }
+  .problem {
+    @apply border-dead text-ink border-l-4 bg-white px-3 py-2;
+  }
+}
+
+/* The drawing library adds its own elements, so they are styled from here. */
+f-flow {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+/* Dragging must not highlight the text on the steps */
+f-flow,
+f-flow * {
+  user-select: none;
+}
+f-flow .f-connection-path {
+  fill: none;
+  stroke: var(--line, var(--color-route));
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+f-flow .f-connection-selection {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+}
+f-flow .f-connection-drag-handle {
+  fill: transparent;
+  stroke: transparent;
+}
+f-flow .f-connection.f-selected .f-connection-path {
+  stroke: var(--color-ink);
+}

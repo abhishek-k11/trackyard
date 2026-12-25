@@ -1,0 +1,147 @@
+package dev.trackyard.workflow;
+
+import dev.trackyard.job.JobRepository;
+import dev.trackyard.job.JobStatus;
+import dev.trackyard.workflow.WorkflowRun.StepRun;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Saves workflows and starts runs of them. JobRepository moves a run forward from there. */
+@Repository
+public class WorkflowRepository {
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transaction;
+    private final JobRepository jobs;
+    private final JsonMapper json;
+
+    public WorkflowRepository(
+            JdbcTemplate jdbc, TransactionTemplate transaction, JobRepository jobs, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.transaction = transaction;
+        this.jobs = jobs;
+        this.json = json;
+    }
+
+    /** Empty if the name is already taken. */
+    public Optional<Workflow> create(String name, List<Step> steps) {
+        return jdbc.query("""
+                INSERT INTO workflows (name, steps) VALUES (?, ?::jsonb)
+                ON CONFLICT (team_id, name) DO NOTHING
+                RETURNING *
+                """, this::toWorkflow, name, json.writeValueAsString(steps)).stream().findFirst();
+    }
+
+    /**
+     * Replaces a workflow. Runs that already started keep their old steps.
+     *
+     * @throws org.springframework.dao.DuplicateKeyException if another workflow has this name
+     */
+    public Optional<Workflow> update(UUID id, String name, List<Step> steps) {
+        return jdbc.query("UPDATE workflows SET name = ?, steps = ?::jsonb WHERE id = ? RETURNING *",
+                this::toWorkflow, name, json.writeValueAsString(steps), id).stream().findFirst();
+    }
+
+    public Optional<Workflow> find(UUID id) {
+        return jdbc.query("SELECT * FROM workflows WHERE id = ?", this::toWorkflow, id).stream().findFirst();
+    }
+
+    public List<Workflow> list() {
+        return jdbc.query("SELECT * FROM workflows ORDER BY name LIMIT 200", this::toWorkflow);
+    }
+
+    /**
+     * Adds one job per step, all or nothing. Every step starts as BLOCKED, and
+     * updateRun then releases the ones that wait for nothing.
+     */
+    public UUID start(Workflow workflow) {
+        return transaction.execute(status -> {
+            UUID runId = jdbc.queryForObject(
+                    "INSERT INTO workflow_runs (workflow_id) VALUES (?) RETURNING id", UUID.class, workflow.id());
+            for (Step step : workflow.steps()) {
+                jdbc.update("""
+                        INSERT INTO jobs (workflow_run_id, step_name, type, payload, max_attempts, status)
+                        VALUES (?, ?, ?, ?::jsonb, ?, 'BLOCKED')
+                        """, runId, step.name(), step.type(), step.payloadJson(), step.maxAttempts());
+            }
+            for (Step step : workflow.steps()) {
+                for (String parent : step.dependsOn()) {
+                    jdbc.update("""
+                            INSERT INTO job_dependencies (job_id, depends_on)
+                            SELECT child.id, parent.id
+                            FROM jobs child JOIN jobs parent USING (workflow_run_id)
+                            WHERE workflow_run_id = ? AND child.step_name = ? AND parent.step_name = ?
+                            """, runId, step.name(), parent);
+                }
+            }
+            jobs.updateRun(runId);
+            return runId;
+        });
+    }
+
+    public Optional<WorkflowRun> findRun(UUID runId) {
+        List<StepRun> steps = jdbc.query("""
+                SELECT job.*, ARRAY(
+                    SELECT parent.step_name
+                    FROM job_dependencies d JOIN jobs parent ON parent.id = d.depends_on
+                    WHERE d.job_id = job.id
+                    ORDER BY parent.step_name) AS parents
+                FROM jobs job
+                WHERE workflow_run_id = ?
+                ORDER BY started_at NULLS LAST, step_name
+                """, WorkflowRepository::toStepRun, runId);
+        return jdbc.query("SELECT * FROM workflow_runs WHERE id = ?", (rs, row) -> toRun(rs, steps), runId)
+                .stream().findFirst();
+    }
+
+    /** Newest runs first, without their steps. */
+    public List<WorkflowRun> listRuns(UUID workflowId) {
+        return jdbc.query("SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT 50",
+                (rs, row) -> toRun(rs, List.of()), workflowId);
+    }
+
+    private Workflow toWorkflow(ResultSet rs, int row) throws SQLException {
+        return new Workflow(
+                rs.getObject("id", UUID.class),
+                rs.getString("name"),
+                List.of(json.readValue(rs.getString("steps"), Step[].class)),
+                instant(rs, "created_at"));
+    }
+
+    private static WorkflowRun toRun(ResultSet rs, List<StepRun> steps) throws SQLException {
+        return new WorkflowRun(
+                rs.getObject("id", UUID.class),
+                rs.getObject("workflow_id", UUID.class),
+                WorkflowRun.Status.valueOf(rs.getString("status")),
+                instant(rs, "created_at"),
+                instant(rs, "finished_at"),
+                steps);
+    }
+
+    private static StepRun toStepRun(ResultSet rs, int row) throws SQLException {
+        return new StepRun(
+                rs.getObject("id", UUID.class),
+                rs.getString("step_name"),
+                rs.getString("type"),
+                JobStatus.valueOf(rs.getString("status")),
+                rs.getInt("attempts"),
+                rs.getString("last_error"),
+                List.of((String[]) rs.getArray("parents").getArray()),
+                instant(rs, "started_at"),
+                instant(rs, "finished_at"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
+    }
+}

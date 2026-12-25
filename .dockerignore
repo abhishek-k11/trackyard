@@ -1,0 +1,7 @@
+target/
+.git/
+.idea/
+.vscode/
+web/node_modules/
+web/dist/
+web/.angular/
