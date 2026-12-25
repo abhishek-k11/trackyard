@@ -5,6 +5,9 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/trackyard}
     username: ${DB_USER:trackyard}
     password: ${DB_PASSWORD:trackyard}
+    hikari:
+      # One per running job (10), one that listens for news, and some for the rest
+      maximum-pool-size: 15
   threads:
     virtual:
       enabled: true

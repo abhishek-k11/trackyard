@@ -122,7 +122,8 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 | Two workers want the same job | `FOR UPDATE SKIP LOCKED` lets only one have it | `JobRepository.claim` |
 | A worker crashes | Workers send a heartbeat every 5 seconds. After 20 seconds of silence, another worker takes the job back | `JobRepository.recoverAbandoned` |
 | A worker that only seemed dead comes back | Each run is identified by worker and attempt number, so an old run can't overwrite a newer one | `JobRepository.STILL_MINE` |
-| Dashboards must update at once, but workers are separate processes | A database trigger sends `NOTIFY`, the API listens and tells the browsers through Server-Sent Events | `ChangeFeed` |
+| Dashboards and idle workers must react at once, but they are separate processes | `JobNews` sends `NOTIFY`, and `NewsListener` hears it. Dashboards get it through Server-Sent Events | `JobNews`, `ChangeFeed` |
+| `NOTIFY` in every transaction makes all commits wait in one line | The news is sent separately, in groups, at most 20 times a second | `JobNews` |
 | One team must never see another's data | The team comes from the login, never from the request, and every query filters by it | `Caller`, `TeamTest` |
 | Another website sends a request with your cookie | Changes need a CSRF token that other sites can't read | `SecurityConfig` |
 | Someone reads the database | Passwords use bcrypt. Sessions, API keys and invites are stored only as hashes | `Secrets` |
@@ -170,6 +171,27 @@ npm start
 
 Run the tests with `mvn test`. They start their own PostgreSQL, so Docker must be running.
 
+## Load test
+
+```powershell
+docker compose build
+powershell -ExecutionPolicy Bypass -File loadtest\run.ps1
+```
+
+**Results** on a laptop with an Intel i7-11800H, with 20,000 empty jobs per round. "Before" is with `NOTIFY` in every transaction, "after" is with grouped news (`JobNews`).
+
+| | Before | After |
+|---|---|---|
+| 1 worker, jobs finished per second | 1,813 | 3,884 |
+| 2 workers | 1,930 | 6,467 |
+| 4 workers | 1,874 | 8,184 |
+| Waiting time before a job starts, median | 251 ms | 26 ms |
+| Waiting time, 99% start within | 499 ms | 50 ms |
+
+In every round, each job ran exactly once. The waiting time was measured with 2 workers and 100 new jobs per second. The full numbers are in [`before.md`](loadtest/results/before.md) and [`results.md`](loadtest/results/results.md).
+
+It takes about 5 minutes and uses its own temporary database. It measures how many jobs per second 1, 2 and 4 workers finish, how long jobs wait before they start, and whether every job ran exactly once. The results go to `loadtest/results/results.md`.
+
 ## Known limits
 
 - The ports are only open to your own computer. To put it online, add HTTPS first.
@@ -184,5 +206,5 @@ Run the tests with `mvn test`. They start their own PostgreSQL, so Docker must b
 2. ~~Workflows: jobs that run in order or in parallel~~
 3. ~~Angular dashboard with a visual workflow builder~~
 4. ~~Accounts, teams and API keys~~
-5. Load tests, monitoring and a live demo
+5. ~~Load tests~~, monitoring and a live demo
 6. AI failure helper

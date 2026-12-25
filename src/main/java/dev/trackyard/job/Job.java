@@ -1,10 +1,11 @@
 package dev.trackyard.job;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonRawValue;
 import java.time.Instant;
 import java.util.UUID;
 
-/** One row of the jobs table. The last two are null unless the job is a workflow step. */
+/** One row of the jobs table. The run and step are null unless the job is a workflow step. */
 public record Job(
         UUID id,
         String type,
@@ -21,5 +22,6 @@ public record Job(
         Instant startedAt,
         Instant finishedAt,
         UUID workflowRunId,
-        String stepName) {
+        String stepName,
+        @JsonIgnore UUID teamId) {
 }

@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * @param enabled           whether this process runs jobs, or only serves the API
  * @param concurrency       how many jobs run at the same time
- * @param pollInterval      how long to wait before looking again when the queue is empty
+ * @param pollInterval      how long to wait before looking again when the queue is empty and no news arrives
  * @param heartbeatInterval how often a worker says it is still alive
  * @param abandonedAfter    silence after which a job is taken back; keep it at
  *                          several heartbeats so one slow moment doesn't count as a crash

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewJob;
@@ -50,6 +51,7 @@ class JobEngineTest {
     /** Created by the database migrations. */
     private static final UUID TEAM = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
+    private static DataSource dataSource;
     private static JdbcTemplate jdbc;
     private static JobRepository jobs;
     private static WorkflowRepository workflows;
@@ -58,11 +60,12 @@ class JobEngineTest {
 
     @BeforeAll
     static void startDatabase() {
-        DataSource dataSource = TestDatabase.create();
+        dataSource = TestDatabase.create();
         jdbc = new JdbcTemplate(dataSource);
         TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        jobs = new JobRepository(jdbc, transaction);
-        workflows = new WorkflowRepository(jdbc, transaction, jobs, new JsonMapper());
+        JobNews news = new JobNews(jdbc);
+        jobs = new JobRepository(jdbc, transaction, news);
+        workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
     }
 
     @BeforeEach
@@ -180,6 +183,18 @@ class JobEngineTest {
     }
 
     @Test
+    void sleepingWorkerWakesUpForANewJob() throws InterruptedException {
+        startWorker(handler("x", job -> { }), Duration.ofMinutes(1)); // looking by itself would take too long
+        Thread.sleep(500); // now it sleeps
+        for (int i = 0; i < 5; i++) {
+            UUID id = add("x", 4);
+            waitFor(() -> status(id) == JobStatus.COMPLETED);
+            Duration waited = Duration.between(job(id).createdAt(), job(id).startedAt());
+            assertTrue(waited.compareTo(Duration.ofSeconds(2)) < 0, "Waited " + waited);
+        }
+    }
+
+    @Test
     void slowJobKeepsItsLockWhileHeartbeatsArrive() {
         UUID id = add("slow", 4);
         startWorker(handler("slow", job -> Thread.sleep(2500))); // longer than abandonedAfter
@@ -246,7 +261,7 @@ class JobEngineTest {
         List<UUID> runs = new ArrayList<>();
         workflows.create(TEAM, "race", List.of(step("a"), step("b"), step("c", "a", "b")));
         for (int i = 0; i < 100; i++) {
-            runs.add(workflows.start(workflows.list(TEAM).getFirst()));
+            runs.add(workflows.start(TEAM, workflows.list(TEAM).getFirst()));
         }
         for (int i = 0; i < 3; i++) {
             startWorker(handler("x", job -> { }));
@@ -332,7 +347,7 @@ class JobEngineTest {
     }
 
     private static UUID start(Step... steps) {
-        return workflows.start(workflows.create(TEAM, "test", List.of(steps)).orElseThrow());
+        return workflows.start(TEAM, workflows.create(TEAM, "test", List.of(steps)).orElseThrow());
     }
 
     private static WorkflowRun run(UUID id) {
@@ -373,11 +388,15 @@ class JobEngineTest {
     }
 
     private Worker startWorker(JobHandler handler) {
-        WorkerProperties fast = new WorkerProperties(true, 10,
-                Duration.ofMillis(50), Duration.ofMillis(200), Duration.ofMillis(1500),
+        return startWorker(handler, Duration.ofMillis(50));
+    }
+
+    private Worker startWorker(JobHandler handler, Duration pollInterval) {
+        WorkerProperties fast = new WorkerProperties(true, 10, pollInterval,
+                Duration.ofMillis(200), Duration.ofMillis(1500),
                 Duration.ofSeconds(4), Duration.ofMillis(300),
                 Duration.ofMillis(50), Duration.ofSeconds(1));
-        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)), fast);
+        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)), fast, dataSource);
         workers.add(worker);
         worker.start();
         return worker;

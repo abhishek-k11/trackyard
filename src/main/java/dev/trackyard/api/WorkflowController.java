@@ -76,7 +76,7 @@ public class WorkflowController {
     @PostMapping("/workflows/{id}/runs")
     @ResponseStatus(HttpStatus.CREATED)
     public WorkflowRun start(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
-        return getRun(caller, workflows.start(get(caller, id)));
+        return getRun(caller, workflows.start(caller.teamId(), get(caller, id)));
     }
 
     @GetMapping("/workflows/{id}/runs")

@@ -1,8 +1,10 @@
 package dev.trackyard.worker;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
+import dev.trackyard.job.NewsListener;
 import dev.trackyard.worker.RunningJob.StopReason;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -11,11 +13,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -27,32 +29,38 @@ import org.springframework.stereotype.Component;
  *
  * <p>Two loops run side by side:
  * <ul>
- *   <li>the poll loop claims jobs whenever there is a free slot
+ *   <li>the poll loop claims jobs whenever there is a free slot. When the queue is empty it
+ *       sleeps until news of a job arrives, and looks by itself now and then
  *   <li>the heartbeat loop reports running jobs as alive, stops ones that take
  *       too long, and takes back jobs from workers that crashed
  * </ul>
  */
 @Component
 @ConditionalOnProperty(name = "trackyard.worker.enabled", havingValue = "true", matchIfMissing = true)
-public class Worker implements SmartLifecycle {
+public class Worker implements SmartLifecycle, NewsListener.Audience {
 
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
 
     private final JobRepository jobs;
     private final JobHandlers handlers;
     private final WorkerProperties settings;
+    private final DataSource dataSource;
     private final String id = hostName() + "-" + UUID.randomUUID().toString().substring(0, 8);
 
     private final Semaphore slots;
     private final Set<RunningJob> running = ConcurrentHashMap.newKeySet();
-    private final CountDownLatch stopping = new CountDownLatch(1);
+    /** Gets a permit when there may be a new job. */
+    private final Semaphore wakeUps = new Semaphore(0);
+    private volatile boolean stopping;
+    private NewsListener listener;
     private ScheduledExecutorService heartbeats;
     private Thread poller;
 
-    public Worker(JobRepository jobs, JobHandlers handlers, WorkerProperties settings) {
+    public Worker(JobRepository jobs, JobHandlers handlers, WorkerProperties settings, DataSource dataSource) {
         this.jobs = jobs;
         this.handlers = handlers;
         this.settings = settings;
+        this.dataSource = dataSource;
         this.slots = new Semaphore(settings.concurrency());
     }
 
@@ -65,6 +73,7 @@ public class Worker implements SmartLifecycle {
         long interval = settings.heartbeatInterval().toMillis();
         heartbeats = Executors.newSingleThreadScheduledExecutor();
         heartbeats.scheduleWithFixedDelay(this::heartbeat, interval, interval, TimeUnit.MILLISECONDS);
+        listener = new NewsListener(dataSource, JobNews.READY, this);
         poller = Thread.ofPlatform().name("job-poller").start(this::poll);
         log.info("Worker {} started with {} slots for {}", id, settings.concurrency(), handlers.types());
     }
@@ -72,11 +81,12 @@ public class Worker implements SmartLifecycle {
     // --- Poll loop
 
     private void poll() {
-        while (stopping.getCount() > 0) {
+        while (!stopping) {
             int wanted = takeFreeSlots();
             int claimed = 0;
             try {
                 if (wanted > 0) {
+                    wakeUps.drainPermits(); // news from here on means looking again
                     List<Job> batch = jobs.claim(id, wanted);
                     claimed = batch.size();
                     batch.forEach(this::launch);
@@ -88,7 +98,7 @@ public class Worker implements SmartLifecycle {
             }
             // A full batch means more jobs may be waiting, so look again at once
             if (claimed < wanted) {
-                pause(settings.pollInterval());
+                sleepUntilNews();
             }
         }
     }
@@ -139,7 +149,7 @@ public class Worker implements SmartLifecycle {
             saved = false;
         } else if (error == null) {
             saved = jobs.complete(job);
-            log.info("Job {} ({}) completed in {} ms", job.id(), job.type(), run.elapsed().toMillis());
+            log.debug("Job {} ({}) completed in {} ms", job.id(), job.type(), run.elapsed().toMillis());
         } else if (stopReason == StopReason.SHUTTING_DOWN) {
             saved = jobs.release(job);
             log.info("Job {} handed back because this worker is stopping", job.id());
@@ -193,7 +203,9 @@ public class Worker implements SmartLifecycle {
     @Override
     public void stop() {
         log.info("Worker {} stopping with {} running jobs", id, running.size());
-        stopping.countDown();
+        stopping = true;
+        listener.close();
+        wakeUps.release();
         try {
             poller.join();
             waitUntilIdle(settings.shutdownTimeout());
@@ -207,7 +219,7 @@ public class Worker implements SmartLifecycle {
 
     @Override
     public boolean isRunning() {
-        return poller != null && stopping.getCount() > 0;
+        return poller != null && !stopping;
     }
 
     private void waitUntilIdle(Duration limit) throws InterruptedException {
@@ -217,13 +229,23 @@ public class Worker implements SmartLifecycle {
         }
     }
 
-    /** Sleeps, but wakes up at once when the worker is stopping. */
-    private void pause(Duration time) {
+    /** Also wakes up on its own, for retries and jobs with a start time. */
+    private void sleepUntilNews() {
         try {
-            stopping.await(time.toMillis(), TimeUnit.MILLISECONDS);
+            wakeUps.tryAcquire(settings.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Override
+    public void connected() {
+        wakeUps.release();
+    }
+
+    @Override
+    public void news(Set<String> messages) {
+        wakeUps.release();
     }
 
     private static String hostName() {

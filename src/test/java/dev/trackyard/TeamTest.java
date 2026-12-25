@@ -10,6 +10,7 @@ import dev.trackyard.account.Caller;
 import dev.trackyard.account.LoginLimiter;
 import dev.trackyard.account.Teams;
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewJob;
@@ -45,8 +46,9 @@ class TeamTest {
         DataSource dataSource = TestDatabase.create();
         jdbc = new JdbcTemplate(dataSource);
         TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        jobs = new JobRepository(jdbc, transaction);
-        workflows = new WorkflowRepository(jdbc, transaction, jobs, new JsonMapper());
+        JobNews news = new JobNews(jdbc);
+        jobs = new JobRepository(jdbc, transaction, news);
+        workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
         accounts = new Accounts(jdbc, transaction, new BCryptPasswordEncoder());
         teams = new Teams(jdbc);
     }
@@ -87,7 +89,7 @@ class TeamTest {
         UUID bob = signUp("bob@example.com").teamId();
         List<Step> steps = List.of(new Step("a", "x", null, null, null, null));
         Workflow workflow = workflows.create(ann, "report", steps).orElseThrow();
-        UUID run = workflows.start(workflow);
+        UUID run = workflows.start(ann, workflow);
 
         assertTrue(workflows.find(bob, workflow.id()).isEmpty());
         assertTrue(workflows.list(bob).isEmpty());

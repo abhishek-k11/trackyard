@@ -1,5 +1,6 @@
 package dev.trackyard.workflow;
 
+import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.workflow.WorkflowRun.StepRun;
@@ -22,13 +23,15 @@ public class WorkflowRepository {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final JobRepository jobs;
+    private final JobNews news;
     private final JsonMapper json;
 
     public WorkflowRepository(
-            JdbcTemplate jdbc, TransactionTemplate transaction, JobRepository jobs, JsonMapper json) {
+            JdbcTemplate jdbc, TransactionTemplate transaction, JobRepository jobs, JobNews news, JsonMapper json) {
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.jobs = jobs;
+        this.news = news;
         this.json = json;
     }
 
@@ -65,16 +68,15 @@ public class WorkflowRepository {
      * Adds one job per step, all or nothing. Every step starts as BLOCKED, and
      * updateRun then releases the ones that wait for nothing.
      */
-    public UUID start(Workflow workflow) {
-        return transaction.execute(status -> {
+    public UUID start(UUID teamId, Workflow workflow) {
+        UUID started = transaction.execute(status -> {
             UUID runId = jdbc.queryForObject(
                     "INSERT INTO workflow_runs (workflow_id) VALUES (?) RETURNING id", UUID.class, workflow.id());
             for (Step step : workflow.steps()) {
                 jdbc.update("""
                         INSERT INTO jobs (team_id, workflow_run_id, step_name, type, payload, max_attempts, status)
-                        SELECT team_id, ?, ?, ?, ?::jsonb, ?, 'BLOCKED' FROM workflows WHERE id = ?
-                        """, runId, step.name(), step.type(), step.payloadJson(), step.maxAttempts(),
-                        workflow.id());
+                        VALUES (?, ?, ?, ?, ?::jsonb, ?, 'BLOCKED')
+                        """, teamId, runId, step.name(), step.type(), step.payloadJson(), step.maxAttempts());
             }
             for (Step step : workflow.steps()) {
                 for (String parent : step.dependsOn()) {
@@ -89,6 +91,8 @@ public class WorkflowRepository {
             jobs.updateRun(runId);
             return runId;
         });
+        news.ready(teamId);
+        return started;
     }
 
     public Optional<WorkflowRun> findRun(UUID teamId, UUID runId) {

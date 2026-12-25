@@ -40,10 +40,12 @@ public class JobRepository {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
+    private final JobNews news;
 
-    public JobRepository(JdbcTemplate jdbc, TransactionTemplate transaction) {
+    public JobRepository(JdbcTemplate jdbc, TransactionTemplate transaction, JobNews news) {
         this.jdbc = jdbc;
         this.transaction = transaction;
+        this.news = news;
     }
 
     public record AddResult(Job job, boolean created) {
@@ -60,6 +62,7 @@ public class JobRepository {
                 teamId, job.type(), job.payload(), job.priority(), job.maxAttempts(),
                 job.runAt() == null ? null : Timestamp.from(job.runAt()), job.idempotencyKey());
         if (!added.isEmpty()) {
+            news.ready(teamId);
             return new AddResult(added.getFirst(), true);
         }
         Job existing = jdbc.query("SELECT * FROM jobs WHERE team_id = ? AND idempotency_key = ?",
@@ -75,7 +78,7 @@ public class JobRepository {
      * taking the same job.
      */
     public List<Job> claim(String workerId, int limit) {
-        return jdbc.query("""
+        List<Job> claimed = jdbc.query("""
                 UPDATE jobs
                 SET status = 'RUNNING', attempts = attempts + 1, locked_by = ?,
                     heartbeat_at = now(), started_at = now()
@@ -87,6 +90,8 @@ public class JobRepository {
                     FOR UPDATE SKIP LOCKED)
                 RETURNING *
                 """, JobRepository::toJob, workerId, limit);
+        claimed.forEach(job -> news.changed(job.teamId()));
+        return claimed;
     }
 
     /** Says "still working on it". Returns false if the job is no longer ours. */
@@ -105,12 +110,14 @@ public class JobRepository {
 
     /** Queues the job to run again after the delay. */
     public boolean retryLater(Job job, String error, Duration delay) {
-        return jdbc.update("""
+        boolean saved = jdbc.update("""
                 UPDATE jobs
                 SET status = 'PENDING', run_at = now() + ? * interval '1 millisecond',
                     locked_by = NULL, heartbeat_at = NULL, last_error = ?
                 """ + STILL_MINE,
                 delay.toMillis(), clean(error), job.id(), job.lockedBy(), job.attempts()) == 1;
+        news.changed(job.teamId());
+        return saved;
     }
 
     /** Gives up on the job and moves it to the dead-letter list. */
@@ -128,15 +135,19 @@ public class JobRepository {
      */
     private boolean finish(Job job, IntSupplier save) {
         if (job.workflowRunId() == null) {
-            return save.getAsInt() == 1;
-        }
-        return transaction.execute(status -> {
             boolean saved = save.getAsInt() == 1;
-            if (saved) {
+            news.changed(job.teamId());
+            return saved;
+        }
+        boolean saved = transaction.execute(status -> {
+            boolean updated = save.getAsInt() == 1;
+            if (updated) {
                 updateRun(job.workflowRunId());
             }
-            return saved;
+            return updated;
         });
+        news.ready(job.teamId()); // the next step may be able to start
+        return saved;
     }
 
     /**
@@ -180,11 +191,13 @@ public class JobRepository {
 
     /** Hands a job back because this worker is shutting down. It doesn't count as an attempt. */
     public boolean release(Job job) {
-        return jdbc.update("""
+        boolean saved = jdbc.update("""
                 UPDATE jobs
                 SET status = 'PENDING', attempts = attempts - 1, run_at = now(),
                     locked_by = NULL, heartbeat_at = NULL
                 """ + STILL_MINE, job.id(), job.lockedBy(), job.attempts()) == 1;
+        news.ready(job.teamId());
+        return saved;
     }
 
     /**
@@ -193,17 +206,19 @@ public class JobRepository {
      * instead of crashing workers forever.
      */
     public List<Job> recoverAbandoned(Duration silentFor) {
-        return transaction.execute(status -> {
-            List<Job> recovered = takeBackAbandoned(silentFor);
-            recovered.stream()
+        List<Job> recovered = transaction.execute(status -> {
+            List<Job> taken = takeBackAbandoned(silentFor);
+            taken.stream()
                     .filter(job -> job.status() == JobStatus.DEAD)
                     .map(Job::workflowRunId)
                     .filter(Objects::nonNull)
                     .distinct()
                     .sorted() // always lock runs in the same order, so two workers can't deadlock
                     .forEach(this::updateRun);
-            return recovered;
+            return taken;
         });
+        recovered.forEach(job -> news.ready(job.teamId()));
+        return recovered;
     }
 
     private List<Job> takeBackAbandoned(Duration silentFor) {
@@ -227,11 +242,13 @@ public class JobRepository {
      * a workflow, this also brings back the steps that were cancelled after it.
      */
     public Optional<Job> revive(UUID teamId, UUID id) {
-        return transaction.execute(status -> {
-            Optional<Job> revived = resetDead(teamId, id);
-            revived.map(Job::workflowRunId).ifPresent(this::updateRun);
-            return revived;
+        Optional<Job> revived = transaction.execute(status -> {
+            Optional<Job> reset = resetDead(teamId, id);
+            reset.map(Job::workflowRunId).ifPresent(this::updateRun);
+            return reset;
         });
+        news.ready(teamId);
+        return revived;
     }
 
     private Optional<Job> resetDead(UUID teamId, UUID id) {
@@ -292,7 +309,8 @@ public class JobRepository {
                 instant(rs, "started_at"),
                 instant(rs, "finished_at"),
                 rs.getObject("workflow_run_id", UUID.class),
-                rs.getString("step_name"));
+                rs.getString("step_name"),
+                rs.getObject("team_id", UUID.class));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {
