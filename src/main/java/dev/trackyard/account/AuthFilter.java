@@ -12,8 +12,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -26,7 +24,6 @@ class AuthFilter extends OncePerRequestFilter {
     private static final String BEARER = "Bearer ";
 
     private final Accounts accounts;
-    private final SecurityContextRepository contexts = new RequestAttributeSecurityContextRepository();
 
     AuthFilter(Accounts accounts) {
         this.accounts = accounts;
@@ -45,9 +42,6 @@ class AuthFilter extends OncePerRequestFilter {
             context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
                     caller, null, AuthorityUtils.createAuthorityList(roles(caller))));
             SecurityContextHolder.setContext(context);
-            // Without this, Spring takes every request for a new login and replaces the
-            // CSRF token each time, so requests that overlap would be refused
-            contexts.saveContext(context, request, response);
         });
         chain.doFilter(request, response);
     }

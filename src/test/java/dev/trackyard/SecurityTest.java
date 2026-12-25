@@ -57,6 +57,9 @@ class SecurityTest {
         assertEquals(204, stranger.get("/api/auth/me").statusCode());
         assertEquals(401, stranger.post("/api/jobs", "{\"type\":\"demo.sleep\"}").statusCode());
         assertEquals(200, stranger.get("/actuator/health").statusCode());
+        // Spring must not start sessions of its own
+        assertTrue(stranger.cookies.getCookieStore().getCookies().stream()
+                .noneMatch(cookie -> cookie.getName().equals("JSESSIONID")));
     }
 
     @Test

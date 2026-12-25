@@ -6,7 +6,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -43,8 +42,11 @@ public class SecurityConfig {
                     response.getWriter().write("""
                             {"status":401,"title":"Unauthorized","detail":"Log in, or send a valid API key"}""");
                 }))
-                // Sessions are in our own table, so they survive a restart
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // Sessions are in our own table, so they survive a restart. This stops Spring from
+                // starting its own. Don't set SessionCreationPolicy.STATELESS here: with it, Spring
+                // takes every request for a new login and replaces the CSRF token each time, so
+                // requests that overlap get refused.
+                .requestCache(cache -> cache.disable())
                 .logout(logout -> logout.disable())
                 .build();
     }
