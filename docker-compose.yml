@@ -42,5 +42,48 @@ services:
       db:
         condition: service_healthy
 
+  # Only with: docker compose --profile monitoring up -d
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [monitoring]
+    environment:
+      # Everyone on this computer may look, nobody can change anything
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/trackyard.json
+      GF_USERS_DEFAULT_THEME: light
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/datasource.yml:/etc/grafana/provisioning/datasources/trackyard.yml:ro
+      - ./monitoring/grafana/provider.yml:/etc/grafana/provisioning/dashboards/trackyard.yml:ro
+      - ./monitoring/grafana/trackyard.json:/etc/grafana/dashboards/trackyard.json:ro
+    ports:
+      - "127.0.0.1:3030:3000" # 3030, because many projects use 3000
+    depends_on:
+      - prometheus
+
+  # Sends jobs for 5 minutes, to have something to watch: docker compose run --rm traffic
+  traffic:
+    image: grafana/k6:2.4.0
+    profiles: [traffic]
+    environment:
+      MODE: demo
+      KEY: ${TRACKYARD_KEY:-}
+    volumes:
+      - ./loadtest:/loadtest:ro
+    command: run --quiet /loadtest/jobs.js
+
 volumes:
   db:
+  prometheus:

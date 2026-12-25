@@ -6,7 +6,7 @@ Jobs can run alone or as steps of a workflow, in order or side by side. The queu
 
 A web dashboard shows everything live, and has a visual builder where you draw workflows like a transit map.
 
-**Stack:** Java 25, Spring Boot 4.2, PostgreSQL 19, Flyway, Angular 22, Tailwind CSS 4, Foblex Flow, Docker
+**Stack:** Java 25, Spring Boot 4.2, PostgreSQL 19, Flyway, Angular 22, Tailwind CSS 4, Foblex Flow, Prometheus, Grafana, k6, Docker
 
 ## Run it
 
@@ -127,6 +127,7 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 | One team must never see another's data | The team comes from the login, never from the request, and every query filters by it | `Caller`, `TeamTest` |
 | Another website sends a request with your cookie | Changes need a CSRF token that other sites can't read | `SecurityConfig` |
 | Someone reads the database | Passwords use bcrypt. Sessions, API keys and invites are stored only as hashes | `Secrets` |
+| Is it healthy, and since when not? | Workers measure waiting time, run time and outcomes. Alerts watch the queue | `JobMetrics`, `QueueMetrics` |
 | A job hangs | It's interrupted after 10 minutes | `Worker.heartbeat` |
 | A worker is stopped for a deploy | It finishes its jobs or hands them back | `Worker.stop` |
 
@@ -192,6 +193,32 @@ In every round, each job ran exactly once. The waiting time was measured with 2 
 
 It takes about 5 minutes and uses its own temporary database. It measures how many jobs per second 1, 2 and 4 workers finish, how long jobs wait before they start, and whether every job ran exactly once. The results go to `loadtest/results/results.md`.
 
+## Monitoring
+
+```powershell
+docker compose --profile monitoring up -d
+```
+
+Open **http://localhost:3030** for the Grafana dashboard: speed, waiting time, failures, busy slots and alerts. Prometheus collects the numbers every 5 seconds from every API and worker container, and finds new workers by itself.
+
+There are three alerts, in `monitoring/alerts.yml`: no worker is running, jobs are piling up, and too many jobs fail.
+
+**See it react to a crash.** Create an API key on the **Team** page and send jobs for 5 minutes:
+
+```powershell
+$env:TRACKYARD_KEY = "PASTE-YOUR-KEY"
+docker compose run --rm traffic
+```
+
+In a second window, kill a worker, wait a minute while jobs pile up, then bring it back and watch the queue empty:
+
+```powershell
+docker kill trackyard-worker-1
+docker compose up -d
+```
+
+Metrics are served on port 8081, which is only open inside Docker. The public port answers just `/livez` and `/readyz`.
+
 ## Known limits
 
 - The ports are only open to your own computer. To put it online, add HTTPS first.
@@ -206,5 +233,6 @@ It takes about 5 minutes and uses its own temporary database. It measures how ma
 2. ~~Workflows: jobs that run in order or in parallel~~
 3. ~~Angular dashboard with a visual workflow builder~~
 4. ~~Accounts, teams and API keys~~
-5. ~~Load tests~~, monitoring and a live demo
-6. AI failure helper
+5. ~~Load tests and monitoring~~
+6. Live demo
+7. AI failure helper

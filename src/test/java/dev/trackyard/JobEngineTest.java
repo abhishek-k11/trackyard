@@ -13,6 +13,7 @@ import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewJob;
 import dev.trackyard.worker.JobHandler;
 import dev.trackyard.worker.JobHandlers;
+import dev.trackyard.worker.JobMetrics;
 import dev.trackyard.worker.PermanentJobException;
 import dev.trackyard.worker.Worker;
 import dev.trackyard.worker.WorkerProperties;
@@ -20,6 +21,8 @@ import dev.trackyard.workflow.Step;
 import dev.trackyard.workflow.StepRules;
 import dev.trackyard.workflow.WorkflowRepository;
 import dev.trackyard.workflow.WorkflowRun;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -57,6 +60,7 @@ class JobEngineTest {
     private static WorkflowRepository workflows;
 
     private final List<Worker> workers = new ArrayList<>();
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
 
     @BeforeAll
     static void startDatabase() {
@@ -154,6 +158,8 @@ class JobEngineTest {
         }));
         waitFor(() -> status(id) == JobStatus.COMPLETED);
         assertEquals(3, job(id).attempts());
+        waitFor(() -> runs("completed") == 1); // measured right after it is saved
+        assertEquals(2, runs("retried"));
     }
 
     @Test
@@ -396,10 +402,17 @@ class JobEngineTest {
                 Duration.ofMillis(200), Duration.ofMillis(1500),
                 Duration.ofSeconds(4), Duration.ofMillis(300),
                 Duration.ofMillis(50), Duration.ofSeconds(1));
-        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)), fast, dataSource);
+        Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)), fast, dataSource,
+                new JobMetrics(metrics));
         workers.add(worker);
         worker.start();
         return worker;
+    }
+
+    /** How many runs with this outcome were measured. */
+    private long runs(String outcome) {
+        Timer timer = metrics.find("trackyard.job.run").tag("outcome", outcome).timer();
+        return timer == null ? 0 : timer.count();
     }
 
     private static UUID add(String type, int maxAttempts) {

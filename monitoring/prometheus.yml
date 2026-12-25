@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: trackyard
+    metrics_path: /actuator/prometheus
+    # Docker's own name server lists every container, so new workers are found by themselves
+    dns_sd_configs:
+      - names: [api, worker]
+        type: A
+        port: 8081
+        refresh_interval: 5s

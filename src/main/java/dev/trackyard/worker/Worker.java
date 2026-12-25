@@ -5,6 +5,7 @@ import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewsListener;
+import dev.trackyard.worker.JobMetrics.Outcome;
 import dev.trackyard.worker.RunningJob.StopReason;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -45,6 +46,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private final JobHandlers handlers;
     private final WorkerProperties settings;
     private final DataSource dataSource;
+    private final JobMetrics metrics;
     private final String id = hostName() + "-" + UUID.randomUUID().toString().substring(0, 8);
 
     private final Semaphore slots;
@@ -56,11 +58,13 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private ScheduledExecutorService heartbeats;
     private Thread poller;
 
-    public Worker(JobRepository jobs, JobHandlers handlers, WorkerProperties settings, DataSource dataSource) {
+    public Worker(JobRepository jobs, JobHandlers handlers, WorkerProperties settings, DataSource dataSource,
+            JobMetrics metrics) {
         this.jobs = jobs;
         this.handlers = handlers;
         this.settings = settings;
         this.dataSource = dataSource;
+        this.metrics = metrics;
         this.slots = new Semaphore(settings.concurrency());
     }
 
@@ -73,6 +77,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
         long interval = settings.heartbeatInterval().toMillis();
         heartbeats = Executors.newSingleThreadScheduledExecutor();
         heartbeats.scheduleWithFixedDelay(this::heartbeat, interval, interval, TimeUnit.MILLISECONDS);
+        metrics.watch(settings.concurrency(), running::size);
         listener = new NewsListener(dataSource, JobNews.READY, this);
         poller = Thread.ofPlatform().name("job-poller").start(this::poll);
         log.info("Worker {} started with {} slots for {}", id, settings.concurrency(), handlers.types());
@@ -118,6 +123,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private void launch(Job job) {
         RunningJob run = new RunningJob(job);
         running.add(run);
+        metrics.started(job);
         Thread.ofVirtual().name("job-" + job.id()).start(() -> execute(run));
     }
 
@@ -145,27 +151,34 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private void saveResult(RunningJob run, StopReason stopReason, Throwable error) {
         Job job = run.job;
         boolean saved;
+        Outcome outcome;
         if (stopReason == StopReason.LOST) {
             saved = false;
+            outcome = Outcome.LOST;
         } else if (error == null) {
             saved = jobs.complete(job);
+            outcome = Outcome.COMPLETED;
             log.debug("Job {} ({}) completed in {} ms", job.id(), job.type(), run.elapsed().toMillis());
         } else if (stopReason == StopReason.SHUTTING_DOWN) {
             saved = jobs.release(job);
+            outcome = Outcome.HANDED_BACK;
             log.info("Job {} handed back because this worker is stopping", job.id());
         } else {
             String message = stopReason == StopReason.TIMED_OUT
                     ? "Timed out after " + settings.jobTimeout().toSeconds() + " seconds"
                     : error.toString();
-            saved = saveFailure(job, message, error instanceof PermanentJobException);
+            boolean dead = error instanceof PermanentJobException || job.attempts() >= job.maxAttempts();
+            saved = saveFailure(job, message, dead);
+            outcome = dead ? Outcome.DEAD : Outcome.RETRIED;
         }
+        metrics.finished(job, saved ? outcome : Outcome.LOST, run.elapsed());
         if (!saved) {
             log.warn("Job {} was given to another run, so this result was dropped", job.id());
         }
     }
 
-    private boolean saveFailure(Job job, String message, boolean permanent) {
-        if (permanent || job.attempts() >= job.maxAttempts()) {
+    private boolean saveFailure(Job job, String message, boolean dead) {
+        if (dead) {
             log.warn("Job {} ({}) is dead after attempt {}: {}", job.id(), job.type(), job.attempts(), message);
             return jobs.bury(job, message);
         }
@@ -187,7 +200,9 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
                     run.stop(StopReason.LOST);
                 }
             }
-            for (Job job : jobs.recoverAbandoned(settings.abandonedAfter())) {
+            List<Job> recovered = jobs.recoverAbandoned(settings.abandonedAfter());
+            metrics.recovered(recovered.size());
+            for (Job job : recovered) {
                 log.warn("Recovered job {}: {}{}", job.id(), job.lastError(),
                         job.status() == JobStatus.DEAD ? " (no attempts left)" : "");
             }

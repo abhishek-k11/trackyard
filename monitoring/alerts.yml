@@ -1,0 +1,28 @@
+groups:
+  - name: trackyard
+    rules:
+      - alert: No worker is running
+        expr: (sum(trackyard_worker_slots) or vector(0)) == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Jobs are not being run. Start a worker with "docker compose up -d".
+
+      - alert: Jobs are piling up
+        expr: max(trackyard_queue_oldest_seconds) > 10
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: The oldest job has waited more than 10 seconds. Add workers, or find out why jobs are slow.
+
+      - alert: Too many jobs fail
+        expr: |
+          sum(increase(trackyard_job_run_seconds_count{outcome="dead"}[5m]))
+            / sum(increase(trackyard_job_run_seconds_count{outcome=~"completed|dead"}[5m])) > 0.05
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of jobs failed for good in the last 5 minutes. Look at the failed jobs in Trackyard.

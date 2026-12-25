@@ -22,7 +22,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Starts the whole app and talks to it like a browser and like an app with an API key. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
 class SecurityTest {
 
     private static final PostgreSQLContainer POSTGRES = TestDatabase.start();
@@ -56,7 +56,8 @@ class SecurityTest {
         }
         assertEquals(204, stranger.get("/api/auth/me").statusCode());
         assertEquals(401, stranger.post("/api/jobs", "{\"type\":\"demo.sleep\"}").statusCode());
-        assertEquals(200, stranger.get("/actuator/health").statusCode());
+        assertEquals(200, stranger.get("/readyz").statusCode());
+        assertEquals(404, stranger.get("/actuator/prometheus").statusCode()); // only on the private port
         // Spring must not start sessions of its own
         assertTrue(stranger.cookies.getCookieStore().getCookies().stream()
                 .noneMatch(cookie -> cookie.getName().equals("JSESSIONID")));

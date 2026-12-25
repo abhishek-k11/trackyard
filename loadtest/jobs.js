@@ -3,6 +3,8 @@ import { check, sleep } from 'k6';
 
 // MODE=fill   adds JOBS jobs as fast as 50 clients can
 // MODE=steady adds 100 jobs per second for 40 seconds, like normal traffic
+// MODE=demo   adds 15 one-second jobs per second for 5 minutes, to watch in Grafana
+// KEY uses an existing API key instead of making an account in a temporary database
 const API = __ENV.API || 'http://api:8080';
 const MODES = {
   fill: {
@@ -18,6 +20,15 @@ const MODES = {
     duration: '40s',
     preAllocatedVUs: 50,
   },
+  // Two workers can run 20 of these at once and one worker only 10, so the
+  // queue grows when a worker is killed and shrinks when it comes back
+  demo: {
+    executor: 'constant-arrival-rate',
+    rate: 15,
+    timeUnit: '1s',
+    duration: '5m',
+    preAllocatedVUs: 20,
+  },
 };
 
 export const options = {
@@ -29,10 +40,13 @@ export const options = {
 
 const JSON_BODY = { 'Content-Type': 'application/json' };
 
-/** Waits for the API, then makes an account and an API key in the temporary database. */
+/** Waits for the API, then finds or makes an API key. */
 export function setup() {
-  for (let i = 0; i < 90 && http.get(`${API}/actuator/health`).status !== 200; i++) {
+  for (let i = 0; i < 90 && http.get(`${API}/readyz`).status !== 200; i++) {
     sleep(1);
+  }
+  if (__ENV.KEY) {
+    return { key: __ENV.KEY };
   }
   http.get(`${API}/api/auth/me`); // sets the CSRF cookie
   const csrf = http.cookieJar().cookiesForURL(API)['XSRF-TOKEN'][0];
@@ -47,10 +61,18 @@ export function setup() {
   return { key: created.json('secret') };
 }
 
+function nextJob() {
+  if (__ENV.MODE !== 'demo') {
+    // A job that does nothing, so the test measures Trackyard and not the work
+    return { type: 'demo.sleep', payload: { seconds: 0 } };
+  }
+  return Math.random() < 0.1
+    ? { type: 'demo.flaky', payload: { failures: 1 } }
+    : { type: 'demo.sleep', payload: { seconds: 1 } };
+}
+
 export default function ({ key }) {
-  // A job that does nothing, so the test measures Trackyard and not the work
-  const job = { type: 'demo.sleep', payload: { seconds: 0 } };
-  const response = http.post(`${API}/api/jobs`, JSON.stringify(job), {
+  const response = http.post(`${API}/api/jobs`, JSON.stringify(nextJob()), {
     headers: { ...JSON_BODY, Authorization: `Bearer ${key}` },
   });
   check(response, { 'job was added': (r) => r.status === 201 });

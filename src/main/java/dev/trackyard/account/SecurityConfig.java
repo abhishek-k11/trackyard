@@ -30,7 +30,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/team").hasAuthority("USER")
                         .requestMatchers("/api/team/**").hasAuthority("OWNER")
                         .requestMatchers("/api/**").authenticated()
-                        // The dashboard's files, and /actuator/health
+                        // The dashboard's files, and health checks. Metrics are on another, private port.
                         .anyRequest().permitAll())
                 // Stops other websites from sending requests with the visitor's cookie.
                 // API keys aren't sent by browsers on their own, so they don't need it.

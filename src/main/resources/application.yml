@@ -15,11 +15,23 @@ spring:
     problemdetails:
       enabled: true
 
+# Health and metrics have their own port, which docker-compose.yml keeps private.
+# The main port only answers /livez and /readyz.
 management:
+  server:
+    port: ${MANAGEMENT_PORT:8081}
   endpoints:
     web:
       exposure:
-        include: health
+        include: health, prometheus
+  endpoint:
+    health:
+      probes:
+        add-additional-paths: true
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 5s
 
 # Worker settings and their defaults are in WorkerProperties.java.
 # Override them here or with variables such as TRACKYARD_WORKER_CONCURRENCY=20.
