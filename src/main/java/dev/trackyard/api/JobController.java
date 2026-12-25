@@ -2,6 +2,7 @@ package dev.trackyard.api;
 
 import dev.trackyard.account.Caller;
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLogs;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.job.NewJob;
@@ -37,11 +38,13 @@ public class JobController {
     private final JobRepository jobs;
     private final JobHandlers handlers;
     private final DemoLimits demoLimits;
+    private final JobLogs logs;
 
-    public JobController(JobRepository jobs, JobHandlers handlers, DemoLimits demoLimits) {
+    public JobController(JobRepository jobs, JobHandlers handlers, DemoLimits demoLimits, JobLogs logs) {
         this.jobs = jobs;
         this.handlers = handlers;
         this.demoLimits = demoLimits;
+        this.logs = logs;
     }
 
     /** Only {@code type} is required. */
@@ -87,6 +90,13 @@ public class JobController {
     @GetMapping("/jobs/{id}")
     public Job get(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
         return jobs.find(caller.teamId(), id).orElseThrow(() -> notFound(id));
+    }
+
+    /** What the job wrote while it worked, oldest first. */
+    @GetMapping("/jobs/{id}/log")
+    public List<JobLogs.Line> log(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        get(caller, id); // 404 if it isn't theirs
+        return logs.list(caller.teamId(), id);
     }
 
     /** Runs a dead job again with a fresh set of attempts. */

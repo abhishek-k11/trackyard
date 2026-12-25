@@ -10,13 +10,18 @@ A web dashboard shows everything live, and has a visual builder where you draw w
 
 ![The front page, where you can crash a worker and watch its job survive](docs/home.png)
 
+![The overview, with finished and failed jobs, schedules and the latest runs](docs/overview.png)
+
 ![A workflow run, with a map of its steps and a timeline](docs/run.png)
 
 - **Survives crashes.** If a worker dies, another one takes over its jobs within about 25 seconds.
 - **Fast.** 7,566 jobs per second on a laptop with 4 workers, and each job ran exactly once ([load test](#load-test)).
 - **Workflows** with parallel steps, schedules, retries, and steps that use each other's results.
+- **Run history and live logs.** See at a glance which workflow often fails, and what a job is doing right now.
+- **Alerts** in Slack or by email when a workflow fails.
 - **AI help (optional)** that explains why a job failed and what to do.
-- **Live dashboard** with accounts, teams and API keys.
+- **Real steps included:** web requests, adding up tables, writing text and sending email. Your own are one small class.
+- **Live dashboard** in dark or light, with accounts, teams and API keys.
 - **Tested** against a real PostgreSQL on every push, with metrics and alerts for Prometheus and Grafana.
 
 **Stack:** Java 25, Spring Boot 4.2, PostgreSQL 19, Flyway, Angular 22, Tailwind CSS 4, Foblex Flow, Prometheus, Grafana, k6, Docker
@@ -33,7 +38,7 @@ This starts the database, the API with the dashboard, and two workers. The first
 
 Then open **http://localhost:8080** and create an account. The front page also has a small simulation where you can crash a worker. The first person to sign up owns everything that was made before accounts existed. Everyone after that gets a team of their own, unless they use an invite link.
 
-Under **Workflows** you can draw a workflow, run it and watch each step change colour.
+Press **Add the examples** on the first page, then run one and watch each step change colour. Under **Workflows** you can also draw your own.
 
 ## Try the API (PowerShell)
 
@@ -89,7 +94,20 @@ Repeat the last line to watch it move.
 
 ![The builder, where you draw a workflow](docs/builder.png)
 
-**Do real work** with the job type `http.request`, which calls any web address:
+![The list of workflows, with a bar for each of the latest runs](docs/workflows.png)
+
+These job types come with it. The dashboard has a form for each, so you only need the JSON for the API.
+
+| Type | What it does |
+|---|---|
+| `http.request` | Calls a web address and returns the answer |
+| `table.summary` | Counts, totals and averages of a table, also per group. Takes CSV text or a list from a web request |
+| `text.write` | Writes a message or report from earlier results |
+| `email.send` | Sends an email, once an [email server](#email-optional) is set |
+| `demo.sleep` | Waits |
+| `demo.flaky` | Fails on purpose, to practise with retries |
+
+**Web requests** look like this:
 
 ```json
 {"method": "POST", "url": "https://example.com/api/orders", "headers": {"X-Shop": "7"}, "body": {"item": 42}}
@@ -110,10 +128,12 @@ Every request needs a login or an API key, and only reaches the data of its own 
 | `POST /api/jobs` | Adds a job |
 | `GET /api/jobs?status=DEAD&type=demo.flaky&limit=50` | Lists jobs, newest first |
 | `GET /api/jobs/{id}` | Shows one job |
+| `GET /api/jobs/{id}/log` | Shows what the job wrote while it worked |
 | `POST /api/jobs/{id}/retry` | Runs a dead job again |
 | `POST /api/jobs/{id}/cancel` | Stops a job that isn't finished |
 | `POST /api/jobs/{id}/explain` | Explains a failed job with AI, if there is a key |
 | `GET /api/stats` | Counts jobs by status |
+| `GET /api/activity?period=day` | Counts what finished in the last hour or day |
 | `POST /api/workflows` | Saves a workflow |
 | `GET /api/workflows` | Lists workflows |
 | `GET /api/workflows/{id}` | Shows one workflow |
@@ -121,7 +141,7 @@ Every request needs a login or an API key, and only reaches the data of its own 
 | `DELETE /api/workflows/{id}` | Deletes a workflow and all its runs |
 | `POST /api/workflows/{id}/runs` | Starts a run |
 | `GET /api/workflows/{id}/runs` | Lists its runs, newest first |
-| `GET /api/runs/latest` | Shows the newest run of each workflow |
+| `GET /api/runs/latest?each=20` | Shows the newest runs of each workflow (default 1, up to 20) |
 | `GET /api/runs/{id}` | Shows a run with every step and its result |
 | `POST /api/runs/{id}/cancel` | Stops a run |
 | `GET /api/job-types` | Lists the job types you can use |
@@ -129,6 +149,8 @@ Every request needs a login or an API key, and only reaches the data of its own 
 | `GET /api/auth/options`, `POST /api/auth/demo` | Says if demos are on, and starts one (no login needed) |
 | `GET /api/team` | Lists members and API keys |
 | `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | Creates and deletes API keys (owner only) |
+| `GET /api/team/alerts`, `PUT /api/team/alerts` | Shows and changes who gets alerts (owner only) |
+| `POST /api/team/alerts/test` | Sends a test alert (owner only) |
 | `POST /api/team/invites`, `DELETE /api/team/members/{id}` | Invites and removes people (owner only) |
 
 Fields for a new job. Only `type` is required.
@@ -162,7 +184,10 @@ A job moves `PENDING` → `RUNNING` → `COMPLETED`. A failed job goes back to `
 | `NOTIFY` in every transaction makes all commits wait in one line | The news is sent separately, in groups, at most 20 times a second | `JobNews` |
 | One team must never see another's data | The team comes from the login, never from the request, and every query filters by it | `Caller`, `TeamTest` |
 | Another website sends a request with your cookie | Changes need a CSRF token that other sites can't read | `SecurityConfig` |
-| Someone reads the database | Passwords use bcrypt. Sessions, API keys and invites are stored only as hashes | `Secrets` |
+| Someone reads the database | Passwords use bcrypt. Sessions, API keys, invites and reset links are stored only as hashes | `Secrets` |
+| Someone tests which emails have an account | Asking for a reset link always gives the same answer, equally fast | `AuthController.forgot` |
+| An alert must not get lost when a worker crashes, or when Slack is down | It is an ordinary job, added in the same transaction that marks the run as failed. So it also gets the retries | `JobRepository.updateRun`, `AlertHandler` |
+| Jobs that log a lot would slow down, and an interrupted one could break its database connection | Lines are collected in memory, and one thread saves them in groups, at most 5 times a second | `JobLogs` |
 | Is it healthy, and since when not? | Workers measure waiting time, run time and outcomes. Alerts watch the queue | `JobMetrics`, `QueueMetrics` |
 | Several workers see that a schedule is due | One of them locks the workflow, starts it and sets the next time in one transaction | `WorkflowRepository.startNextDue` |
 | Users make a worker call private machines | The address is looked up first, private ones are refused, and redirects aren't followed | `HttpHandler.checkAddress` |
@@ -188,6 +213,25 @@ Trackyard works fully without this. With an API key, a failed job gets the butto
 
 It sends the error and the payload of that one job to Anthropic, and only when someone presses the button. Values that look like passwords or keys are hidden first, but it can't recognise every secret. Answers are saved, so asking again is free. It uses Claude Haiku 5.5, and `TRACKYARD_AI_MODEL` picks another model.
 
+## Alerts
+
+On the **Team** page, the owner can enter a Slack address or email addresses. When a run of a workflow fails, they get a message with the steps that failed, the errors and a link. Every failed run sends one, and **Send a test** shows at once whether it works.
+
+- **Slack:** make an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) and paste its address. It is stored in the database as it is, because it has to be used, but the API never shows it again.
+- **Email:** needs an [email server](#email-optional).
+
+## Email (optional)
+
+With an email server, workflows can send emails, alerts can arrive by email, and people can reset a forgotten password. Add these lines to the file `.env` next to `docker-compose.yml` (on a server: `deploy/.env`), then start again:
+
+```
+TRACKYARD_EMAIL_HOST=smtp.example.com
+TRACKYARD_EMAIL_USER=you@example.com
+TRACKYARD_EMAIL_PASSWORD=your-password
+```
+
+`TRACKYARD_EMAIL_PORT` (587) and `TRACKYARD_EMAIL_FROM` (the user) can be changed too. For Gmail, use `smtp.gmail.com` with an app password, not your normal one.
+
 ## Add your own job type
 
 ```java
@@ -200,7 +244,8 @@ public class SendEmailHandler implements JobHandler {
     }
 
     @Override
-    public Object run(Job job) throws Exception {
+    public Object run(Job job, JobLog log) throws Exception {
+        log.write("Sending to 3 people"); // shown live on the dashboard
         // do the work; throw an exception if it fails
         return Map.of("sent", true); // later steps can use this, or return null
     }
@@ -291,12 +336,15 @@ To try the demo on your own computer:
 docker compose -f docker-compose.yml -f deploy/local-demo.yml up --build -d
 ```
 
+Visitors of the demo can't use web requests, emails or alerts, so nobody can misuse the server.
+
 The Grafana dashboard isn't public. To see it, run `ssh -L 3030:localhost:3030 ubuntu@YOUR-SERVER` and open http://localhost:3030.
 
 ## Known limits
 
-- Forgotten passwords can't be reset yet, because that needs an email service.
+- Without an email server, forgotten passwords can't be reset.
 - The limits on wrong passwords and new demos are kept in memory, so they reset on a restart.
 - The online setup makes no database backups. That's fine for a demo, but not for real data.
 - A result can be up to 64 KB, and the answer to a web call up to 24 KB.
+- A log keeps the first 500 lines of each attempt. If a worker crashes, its last lines can be missing.
 - A handler that ignores interrupts can't be stopped and keeps its slot.

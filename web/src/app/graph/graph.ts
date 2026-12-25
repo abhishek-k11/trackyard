@@ -9,7 +9,8 @@ import {
 } from '@foblex/flow';
 import { JobStatus, Point } from '../api';
 import { STATUS_TEXT, statusColor } from '../format';
-import { typeText } from '../payload';
+import { typeIcon, typeText } from '../payload';
+import { Icon, IconName } from '../ui/icon';
 import { Edge } from './layout';
 
 export interface GraphStep extends Point {
@@ -24,8 +25,8 @@ export type Selection = { step: string } | { edge: Edge } | null;
 /** Draws a workflow as a transit map. The builder edits it, the run page only shows it. */
 @Component({
   selector: 'app-graph',
-  imports: [FFlowModule],
-  host: { class: 'relative block overflow-hidden rounded-lg border border-rule bg-surface' },
+  imports: [FFlowModule, Icon],
+  host: { class: 'panel paper relative block overflow-hidden' },
   template: `
     <f-flow
       fDraggable
@@ -45,6 +46,7 @@ export type Selection = { step: string } | { edge: Edge } | null;
             [fTargetId]="'in-' + line.edge.to"
             [fReassignDisabled]="true"
             [fSelectionDisabled]="!editable()"
+            [class.busy]="line.busy"
             [style.--line]="line.color"
             fType="bezier"
             fBehavior="fixed"
@@ -58,6 +60,8 @@ export type Selection = { step: string } | { edge: Edge } | null;
             [fNodePosition]="{ x: step.x, y: step.y }"
             [fNodeDraggingDisabled]="!editable()"
             class="station"
+            [class.live]="step.status === 'RUNNING'"
+            [style.--tone]="color(step.status)"
             [class.selected]="step.id === selected()"
           >
             <span
@@ -68,12 +72,12 @@ export type Selection = { step: string } | { edge: Edge } | null;
               fConnectorConnectableSide="left"
               class="stop in"
             ></span>
-            <span
-              class="ring"
-              [class.moving]="step.status === 'RUNNING'"
-              [style.border-color]="color(step.status)"
-            ></span>
-            <span class="min-w-0 pt-0.5">
+            @for (icon of [icon(step)]; track icon) {
+              <span class="face" [style.--tone]="color(step.status)">
+                <app-icon [name]="icon" />
+              </span>
+            }
+            <span class="min-w-0">
               <strong class="block truncate">{{ step.name || 'No name' }}</strong>
               <span class="text-soft block truncate text-sm">{{ note(step) }}</span>
             </span>
@@ -91,7 +95,9 @@ export type Selection = { step: string } | { edge: Edge } | null;
         }
       </f-canvas>
     </f-flow>
-    <button type="button" class="button absolute right-3 bottom-3" (click)="fit()">Show all</button>
+    <button type="button" class="button small absolute right-3 bottom-3" (click)="fit()">
+      <app-icon name="fit" />Show all
+    </button>
   `,
   styles: `
     .station {
@@ -99,22 +105,47 @@ export type Selection = { step: string } | { edge: Edge } | null;
       display: flex;
       align-items: center;
       gap: 0.625rem;
-      width: 190px;
+      width: 200px;
       height: 60px;
       padding: 0 1rem 0 0.75rem;
-      border: 2px solid var(--color-ink);
-      border-radius: 30px;
-      background: var(--color-surface);
+      border: 1.5px solid color-mix(in srgb, var(--tone) 55%, var(--color-rule));
+      border-radius: 18px;
+      background: var(--color-raised);
+      box-shadow: 0 8px 20px -10px rgb(0 0 0 / 0.45);
+      transition:
+        border-color 0.3s,
+        box-shadow 0.3s;
     }
     .station.selected {
       box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-route) 40%, transparent);
     }
-    .ring {
+    .station.live {
+      border-color: var(--tone);
+      animation: glow 1.5s ease-in-out infinite alternate;
+    }
+    @keyframes glow {
+      to {
+        box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 22%, transparent);
+      }
+    }
+    .face {
+      display: grid;
       flex: none;
-      width: 28px;
-      height: 28px;
-      border: 7px solid;
-      border-radius: 50%;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      color: var(--tone);
+      background: color-mix(in srgb, var(--tone) 17%, transparent);
+      animation: pop 0.35s ease-out;
+    }
+    @keyframes pop {
+      from {
+        transform: scale(0.5);
+      }
+      60% {
+        transform: scale(1.15);
+      }
     }
     .stop {
       position: absolute;
@@ -141,16 +172,6 @@ export type Selection = { step: string } | { edge: Edge } | null;
     .out.open:hover {
       background: var(--color-route);
     }
-    @media (prefers-reduced-motion: no-preference) {
-      .moving {
-        animation: moving 1.2s ease-in-out infinite alternate;
-      }
-    }
-    @keyframes moving {
-      to {
-        border-width: 11px;
-      }
-    }
   `,
 })
 export class Graph {
@@ -173,6 +194,7 @@ export class Graph {
       edge,
       id: `${edge.from}>${edge.to}`,
       color: this.color(statuses.get(edge.from)),
+      busy: statuses.get(edge.to) === 'RUNNING',
     }));
   });
 
@@ -188,6 +210,24 @@ export class Graph {
 
   protected color(status?: JobStatus): string {
     return status ? statusColor(status) : 'var(--color-route)';
+  }
+
+  /** What a step does while drawing, and how it is doing during a run. */
+  protected icon(step: GraphStep): IconName {
+    switch (step.status) {
+      case 'RUNNING':
+        return 'spinner';
+      case 'COMPLETED':
+        return 'check';
+      case 'DEAD':
+        return 'close';
+      case 'CANCELLED':
+        return 'stop';
+      case 'PENDING':
+        return 'clock';
+      default:
+        return typeIcon(step.type);
+    }
   }
 
   protected note(step: GraphStep): string {

@@ -1,6 +1,7 @@
 package dev.trackyard.handlers;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLog;
 import dev.trackyard.worker.JobHandler;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
@@ -26,11 +27,12 @@ public class FlakyHandler implements JobHandler {
     }
 
     @Override
-    public Object run(Job job) throws Exception {
+    public Object run(Job job, JobLog log) throws Exception {
         int failures = json.readTree(job.payload()).path("failures").asInt(2);
         if (job.attempts() <= failures) {
             throw new IllegalStateException("Planned failure " + job.attempts() + " of " + failures);
         }
+        log.write("This attempt works");
         return null;
     }
 }

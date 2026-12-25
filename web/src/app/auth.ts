@@ -15,6 +15,8 @@ export interface Profile {
 export interface AuthOptions {
   signup: boolean;
   demo: boolean;
+  /** Whether it can send a link to people who forgot their password. */
+  reset: boolean;
 }
 
 /** Knows who is logged in. The session itself is in a cookie that JavaScript can't read. */
@@ -58,6 +60,14 @@ export class Auth {
     await firstValueFrom(this.http.post('/api/auth/password', { current, next }));
   }
 
+  async startReset(email: string): Promise<void> {
+    await firstValueFrom(this.http.post('/api/auth/forgot', { email }));
+  }
+
+  async finishReset(token: string, password: string): Promise<void> {
+    await firstValueFrom(this.http.post('/api/auth/reset', { token, password }));
+  }
+
   /** Enters the demo and returns the id of an example run that has just started. */
   async startDemo(): Promise<string> {
     const { profile, runId } = await firstValueFrom(
@@ -93,7 +103,7 @@ export const loggedIn: CanActivateFn = async (_route, state) => {
 export const loggedOut: CanActivateFn = async () => {
   const router = inject(Router);
   const user = await inject(Auth).load();
-  return user ? router.createUrlTree(['/jobs']) : true;
+  return user ? router.createUrlTree(['/overview']) : true;
 };
 
 /** When a session has ended, every page would only show errors. Go to the login page instead. */

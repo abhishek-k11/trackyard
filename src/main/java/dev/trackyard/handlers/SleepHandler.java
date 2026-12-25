@@ -1,6 +1,7 @@
 package dev.trackyard.handlers;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLog;
 import dev.trackyard.worker.JobHandler;
 import java.util.Map;
 import org.springframework.stereotype.Component;
@@ -27,8 +28,13 @@ public class SleepHandler implements JobHandler {
     }
 
     @Override
-    public Object run(Job job) throws Exception {
-        Thread.sleep(json.readTree(job.payload()).path("seconds").asInt(5) * 1000L);
+    public Object run(Job job, JobLog log) throws Exception {
+        int seconds = json.readTree(job.payload()).path("seconds").asInt(5);
+        int step = Math.max(1, seconds / 10);
+        for (int waited = 0; waited < seconds; waited += step) {
+            log.write("Waited " + waited + " of " + seconds + " seconds");
+            Thread.sleep(Math.min(step, seconds - waited) * 1000L);
+        }
         return json.readValue(job.payload(), Object.class) instanceof Map<?, ?> fields ? fields.get("result") : null;
     }
 }

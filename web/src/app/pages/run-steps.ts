@@ -1,52 +1,112 @@
 import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { StepRun, WorkflowRun } from '../api';
 import { FailureHelp } from '../failure-help';
+import { JobLog } from '../job-log';
 import { duration, jsonText, statusColor } from '../format';
-import { StatusBadge } from '../status-badge';
+import { StatusBadge } from '../ui/status-badge';
+import { Icon } from '../ui/icon';
 
 /** The steps of a run, with bars that show when each one ran. */
 @Component({
   selector: 'app-run-steps',
-  imports: [FailureHelp, StatusBadge],
+  imports: [FailureHelp, Icon, JobLog, StatusBadge],
   template: `
-    <ul class="border-rule bg-surface rounded-lg border">
+    <ul class="panel list">
       @for (row of rows(); track row.step.jobId) {
-        <li class="border-rule border-b px-4 py-3 last:border-0">
+        <li class="border-rule border-b px-4 py-3.5 last:border-0">
           <div
-            class="grid items-center gap-x-5 gap-y-2 sm:grid-cols-[7rem_11rem_1fr_11rem] [&>*]:min-w-0"
+            class="grid items-center gap-x-5 gap-y-2 sm:grid-cols-[8rem_12rem_1fr_11rem] [&>*]:min-w-0"
           >
             <app-status [status]="row.step.status" />
-            <strong class="pt-0.5 break-words">{{ row.step.name }}</strong>
-            <div class="bg-ground h-4 rounded-full" aria-hidden="true">
+            <strong class="break-words">{{ row.step.name }}</strong>
+            <div class="bg-ground h-3 overflow-hidden rounded-full" aria-hidden="true">
               @if (row.width) {
                 <div
-                  class="h-4 min-w-2 rounded-full"
+                  class="time-bar h-3 min-w-2 rounded-full"
+                  [class.live]="row.step.status === 'RUNNING'"
                   [style.margin-left.%]="row.left"
                   [style.width.%]="row.width"
-                  [style.background]="row.color"
+                  [style.background-color]="row.color"
                 ></div>
               }
             </div>
-            <span class="text-soft pt-0.5 tabular-nums sm:text-right">{{ row.note }}</span>
+            <span class="text-soft tabular-nums sm:text-right">{{ row.note }}</span>
           </div>
+          @if (row.step.now; as now) {
+            <p class="text-soft mt-2 flex items-center gap-2 text-sm" aria-live="off">
+              <app-icon name="right" class="text-route" />
+              @for (line of [now]; track line) {
+                <span class="new-line min-w-0 truncate">{{ line }}</span>
+              }
+            </p>
+          }
           @if (row.step.lastError) {
-            <p class="mt-2 break-words">{{ row.step.lastError }}</p>
+            <p class="mt-2.5 break-words">{{ row.step.lastError }}</p>
             <app-failure-help [jobId]="row.step.jobId" [error]="row.step.lastError" />
           }
-          @if (row.step.result !== null) {
-            <details class="mt-2">
-              <summary class="link w-fit">Result</summary>
-              <pre class="code mt-2">{{ json(row.step.result) }}</pre>
-            </details>
+          <div class="mt-2.5 flex flex-wrap gap-2 empty:hidden">
+            @if (row.step.status === 'DEAD') {
+              <button type="button" class="button small" (click)="retry.emit(row.step)">
+                <app-icon name="retry" />Retry step
+              </button>
+            }
+            @for (part of parts(row.step); track part) {
+              <button
+                type="button"
+                class="button small"
+                [attr.aria-expanded]="isOpen(row.step, part)"
+                [attr.aria-label]="part + ' of ' + row.step.name"
+                (click)="toggle(row.step, part)"
+              >
+                <app-icon name="right" class="turn" />{{ part }}
+              </button>
+            }
+          </div>
+          @if (isOpen(row.step, 'Log')) {
+            <app-job-log class="mt-2" [jobId]="row.step.jobId" />
           }
-          @if (row.step.status === 'DEAD') {
-            <button type="button" class="button mt-3" (click)="retry.emit(row.step)">
-              Retry step
-            </button>
+          @if (isOpen(row.step, 'Result')) {
+            <pre class="code mt-2">{{ json(row.step.result) }}</pre>
           }
         </li>
       }
     </ul>
+  `,
+  styles: `
+    .time-bar.live {
+      background-image: linear-gradient(
+        90deg,
+        transparent,
+        rgb(255 255 255 / 0.45),
+        transparent
+      ) !important;
+      background-size: 5rem 100% !important;
+      background-repeat: no-repeat !important;
+      animation: sweep 1.3s linear infinite;
+    }
+    @keyframes sweep {
+      from {
+        background-position: -5rem 0;
+      }
+      to {
+        background-position: calc(100% + 5rem) 0;
+      }
+    }
+    .new-line {
+      animation: arrive 0.25s ease-out;
+    }
+    @keyframes arrive {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+    }
+    .turn {
+      transition: rotate 0.2s;
+    }
+    [aria-expanded='true'] .turn {
+      rotate: 90deg;
+    }
   `,
 })
 export class RunSteps {
@@ -64,6 +124,26 @@ export class RunSteps {
         onCleanup(() => clearInterval(timer));
       }
     });
+  }
+
+  /** Which logs and results are shown, such as "Log 5e1f...". */
+  private readonly open = signal<ReadonlySet<string>>(new Set());
+
+  protected parts(step: StepRun): string[] {
+    return [step.startedAt ? 'Log' : '', step.result === null ? '' : 'Result'].filter(Boolean);
+  }
+
+  protected isOpen(step: StepRun, part: string): boolean {
+    return this.open().has(`${part} ${step.jobId}`);
+  }
+
+  protected toggle(step: StepRun, part: string): void {
+    const next = new Set(this.open());
+    const key = `${part} ${step.jobId}`;
+    if (!next.delete(key)) {
+      next.add(key);
+    }
+    this.open.set(next);
   }
 
   protected readonly rows = computed(() => {

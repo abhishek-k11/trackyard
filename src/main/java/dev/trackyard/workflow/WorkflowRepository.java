@@ -186,7 +186,9 @@ public class WorkflowRepository {
                     SELECT parent.step_name
                     FROM job_dependencies d JOIN jobs parent ON parent.id = d.depends_on
                     WHERE d.job_id = job.id
-                    ORDER BY parent.step_name) AS parents
+                    ORDER BY parent.step_name) AS parents,
+                    CASE WHEN status = 'RUNNING' THEN (
+                        SELECT line FROM job_logs WHERE job_id = job.id ORDER BY id DESC LIMIT 1) END AS now
                 FROM jobs job
                 WHERE workflow_run_id = ? AND team_id = ?
                 ORDER BY started_at NULLS LAST, step_name
@@ -207,13 +209,14 @@ public class WorkflowRepository {
                 """, (rs, row) -> toRun(rs, List.of()), workflowId, teamId);
     }
 
-    /** The newest run of each workflow, without steps. */
-    public List<WorkflowRun> listLatestRuns(UUID teamId) {
+    /** The newest runs of each workflow, newest first and without steps. */
+    public List<WorkflowRun> listLatestRuns(UUID teamId, int perWorkflow) {
         return jdbc.query("""
                 SELECT latest.* FROM workflows w CROSS JOIN LATERAL (
-                    SELECT * FROM workflow_runs WHERE workflow_id = w.id ORDER BY created_at DESC LIMIT 1) latest
+                    SELECT * FROM workflow_runs WHERE workflow_id = w.id ORDER BY created_at DESC LIMIT ?) latest
                 WHERE w.team_id = ?
-                """, (rs, row) -> toRun(rs, List.of()), teamId);
+                ORDER BY latest.created_at DESC
+                """, (rs, row) -> toRun(rs, List.of()), perWorkflow, teamId);
     }
 
     private static String cron(Schedule schedule) {
@@ -260,6 +263,7 @@ public class WorkflowRepository {
                 rs.getInt("attempts"),
                 rs.getString("result"),
                 rs.getString("last_error"),
+                rs.getString("now"),
                 List.of((String[]) rs.getArray("parents").getArray()),
                 instant(rs, "started_at"),
                 instant(rs, "finished_at"));

@@ -74,6 +74,8 @@ class SecurityTest {
         assertEquals(200, ann.get(path).statusCode());
         assertEquals(404, bob.get(path).statusCode());
         assertEquals(404, bob.post(path + "/retry", "").statusCode());
+        assertEquals(200, ann.get(path + "/log").statusCode());
+        assertEquals(404, bob.get(path + "/log").statusCode());
         assertEquals("[]", bob.get("/api/jobs").body());
     }
 
@@ -116,6 +118,25 @@ class SecurityTest {
         assertEquals(200, member.get("/api/team").statusCode());
         assertEquals(403, member.post("/api/team/keys", "{\"name\":\"x\"}").statusCode());
         assertEquals(403, member.post("/api/team/invites", "").statusCode());
+        assertEquals(403, member.get("/api/team/alerts").statusCode());
+        assertEquals(403, member.put("/api/team/alerts", "{}").statusCode());
+    }
+
+    @Test
+    void slackAddressIsCheckedAndNeverShown() throws Exception {
+        String path = "/api/team/alerts";
+        for (String wrong : new String[] {"http://db:5432", "https://example.com/hook", "https://hooks.slack.com.evil.example/x"}) {
+            assertEquals(400, ann.put(path, "{\"slackUrl\":\"" + wrong + "\"}").statusCode(), wrong);
+        }
+        assertEquals(400, ann.put(path, "{\"emails\":\"ann@example.com\"}").statusCode()); // no email server here
+        HttpResponse<String> saved = ann.put(path, "{\"slackUrl\":\"https://hooks.slack.com/services/T1/B1/hidden\"}");
+        assertEquals(200, saved.statusCode());
+        assertTrue(saved.body().contains("\"slack\":true"), saved.body());
+        assertTrue(ann.put(path, "{}").body().contains("\"slack\":true")); // left out means keep it
+        assertTrue(!ann.get(path).body().contains("hidden"), ann.get(path).body());
+        assertTrue(bob.get(path).body().contains("\"slack\":false"));
+        assertTrue(ann.put(path, "{\"slackUrl\":\"\"}").body().contains("\"slack\":false"));
+        assertTrue(!ann.get("/api/job-types").body().contains("alert.send"));
     }
 
     @Test
@@ -127,6 +148,8 @@ class SecurityTest {
         assertEquals(404, ann.get("/api/runs/" + field(started, "runId")).statusCode());
         assertEquals(403, visitor.post("/api/team/invites", "").statusCode());
         assertEquals(403, visitor.post("/api/jobs", "{\"type\":\"http.request\"}").statusCode());
+        assertEquals(403, visitor.post("/api/jobs", "{\"type\":\"email.send\"}").statusCode());
+        assertEquals(403, visitor.put("/api/team/alerts", "{}").statusCode());
         assertTrue(visitor.get("/api/help").body().contains("OFF"));
 
         String step = "{\"name\":\"s%d\",\"type\":\"demo.sleep\",\"payload\":{\"seconds\":0}}";
@@ -182,6 +205,31 @@ class SecurityTest {
     }
 
     @Test
+    void examplesRunAndShowUpInTheOverview() throws Exception {
+        assertEquals(201, ann.post("/api/workflows/examples?zone=Asia/Kolkata", "").statusCode());
+        assertEquals(201, ann.post("/api/workflows/examples", "").statusCode()); // again adds nothing
+        HttpResponse<String> list = ann.get("/api/workflows");
+        assertEquals(2, list.body().split("\"createdAt\"").length - 1);
+        // The list is sorted by name, so the first one is the import with a mistake
+        String run = "/api/runs/" + field(ann.post("/api/workflows/" + field(list, "id") + "/runs", ""), "id");
+        for (int i = 0; i < 100 && !ann.get(run).body().contains("\"FAILED\""); i++) {
+            Thread.sleep(100);
+        }
+        assertTrue(ann.get(run).body().contains("isn't a number"), ann.get(run).body());
+        String activity = ann.get("/api/activity").body();
+        assertTrue(activity.contains("\"failed\":1"), activity);
+        assertTrue(bob.get("/api/activity?period=day").body().contains("\"typicalMillis\":null"));
+    }
+
+    @Test
+    void emailIsOptional() throws Exception {
+        assertTrue(ann.get("/api/auth/options").body().contains("\"reset\":false"));
+        assertEquals(404, ann.post("/api/auth/forgot", "{\"email\":\"ann@example.com\"}").statusCode());
+        assertEquals(400, ann.post("/api/auth/reset", "{\"token\":\"x\",\"password\":\"long enough\"}").statusCode());
+        assertTrue(!ann.get("/api/job-types").body().contains("email.send"));
+    }
+
+    @Test
     void loggingOutEndsTheSession() throws Exception {
         assertEquals(200, ann.get("/api/jobs").statusCode());
         HttpCookie session = ann.cookie("session");
@@ -221,6 +269,11 @@ class SecurityTest {
 
         HttpResponse<String> post(String path, String body) throws Exception {
             return change(HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json"));
+        }
+
+        HttpResponse<String> put(String path, String body) throws Exception {
+            return change(HttpRequest.newBuilder(uri(path)).PUT(BodyPublishers.ofString(body))
                     .header("Content-Type", "application/json"));
         }
 

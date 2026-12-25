@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import dev.trackyard.job.ActivityRepository;
 import dev.trackyard.job.Cleanup;
 import dev.trackyard.job.CleanupProperties;
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLog;
+import dev.trackyard.job.JobLogs;
 import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
@@ -65,6 +68,7 @@ class JobEngineTest {
     private static TransactionTemplate transaction;
     private static JobRepository jobs;
     private static WorkflowRepository workflows;
+    private static JobLogs logs;
 
     private final List<Worker> workers = new ArrayList<>();
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
@@ -77,6 +81,7 @@ class JobEngineTest {
         JobNews news = new JobNews(jdbc);
         jobs = new JobRepository(jdbc, transaction, news);
         workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
+        logs = new JobLogs(jdbc, news);
     }
 
     @BeforeEach
@@ -89,6 +94,23 @@ class JobEngineTest {
     @AfterEach
     void stopWorkers() {
         workers.forEach(Worker::stop);
+    }
+
+    @Test
+    void historyHasTheNewestRunsOfEachWorkflow() {
+        Step step = new Step("a", "x", new JsonMapper().readTree("{}"), List.of(), 1, null);
+        List<UUID> runs = new ArrayList<>();
+        for (String name : List.of("one", "two")) {
+            var workflow = workflows.create(TEAM, name, List.of(step), null).orElseThrow();
+            for (int i = 0; i < 4; i++) {
+                runs.add(workflows.start(TEAM, workflow));
+            }
+        }
+        List<UUID> newest = new ArrayList<>(runs.subList(5, 8));
+        newest.addAll(runs.subList(1, 4));
+        assertEquals(Set.copyOf(newest), workflows.listLatestRuns(TEAM, 3).stream().map(WorkflowRun::id).collect(Collectors.toSet()));
+        assertEquals(runs.getLast(), workflows.listLatestRuns(TEAM, 3).getFirst().id());
+        assertEquals(2, workflows.listLatestRuns(TEAM, 1).size());
     }
 
     // --- Queue
@@ -124,6 +146,47 @@ class JobEngineTest {
         });
         assertEquals(3, claimed.size());
         assertEquals(3, jobs.countByStatus(TEAM).get(JobStatus.RUNNING));
+    }
+
+    @Test
+    void logShowsWhatAJobDoesWhileItRuns() {
+        CountDownLatch seen = new CountDownLatch(1);
+        startWorker(talking("talk", (job, log) -> {
+            log.write("Line of attempt " + job.attempts() + "\0");
+            if (job.attempts() == 1) {
+                throw new IllegalStateException("Oops");
+            }
+            seen.await();
+        }));
+        UUID id = add("talk", 3);
+        waitFor(() -> lines(id).size() == 3);
+        assertEquals(JobStatus.RUNNING, status(id)); // the lines are there before the job is done
+        assertEquals("1 Line of attempt 1", lines(id).get(0));
+        assertTrue(lines(id).get(1).startsWith("1 Attempt 1 of 3 failed: java.lang.IllegalStateException: Oops"));
+        assertEquals("2 Line of attempt 2", lines(id).get(2));
+        assertTrue(logs.list(UUID.randomUUID(), id).isEmpty()); // another team
+        seen.countDown();
+        waitFor(() -> status(id) == JobStatus.COMPLETED);
+    }
+
+    @Test
+    void endlessLogsAreCutOff() {
+        startWorker(talking("talk", (job, log) -> {
+            for (int i = 0; i < 2000; i++) {
+                log.write("x".repeat(3000));
+            }
+        }));
+        UUID id = add("talk", 1);
+        waitFor(() -> status(id) == JobStatus.COMPLETED && lines(id).size() == 501);
+        assertTrue(lines(id).getLast().contains("log is full"));
+        assertTrue(lines(id).getFirst().length() < 2100);
+    }
+
+    @Test
+    void failuresAreMeasuredFromZero() {
+        startWorker(handler("x", job -> { }));
+        // Prometheus can't see the first failure if the counter only appears with it
+        assertEquals(0, metrics.find("trackyard.job.run").tag("outcome", "dead").timer().count());
     }
 
     @Test
@@ -372,6 +435,29 @@ class JobEngineTest {
                 step("a"), new Step("b", "x", payload("{\"v\": \"{{a.rows}}\"}"), null, null, null));
     }
 
+    @Test
+    void activityCountsWhatFinishedInEachPart() {
+        for (int i = 0; i < 3; i++) {
+            add("x", 1);
+        }
+        List<Job> claimed = jobs.claim("w", 3);
+        jobs.complete(claimed.get(0), null);
+        jobs.complete(claimed.get(1), null);
+        jobs.bury(claimed.get(2), "broken");
+        jdbc.update("""
+                UPDATE jobs SET finished_at = now() - interval '4 minutes', started_at = now() - interval '4 minutes 2 seconds'
+                WHERE id = ?""", claimed.get(0).id());
+        jdbc.update("UPDATE jobs SET finished_at = now() - interval '2 hours' WHERE id = ?", claimed.get(1).id());
+
+        var activity = new ActivityRepository(jdbc).latest(TEAM, Duration.ofMinutes(2), 30);
+        assertEquals(30, activity.bars().size());
+        assertEquals(1, activity.completed()); // the other one finished too long ago
+        assertEquals(1, activity.failed());
+        assertEquals(1, activity.bars().get(27).completed());
+        assertEquals(1, activity.bars().getLast().failed());
+        assertEquals(2000, activity.typicalMillis());
+    }
+
     // --- Results
 
     @Test
@@ -555,12 +641,20 @@ class JobEngineTest {
         assertTrue(actual.contains(message), actual);
     }
 
+    private interface Talker {
+        void run(Job job, JobLog log) throws Exception;
+    }
+
     private interface Work {
         void run(Job job) throws Exception;
     }
 
     private interface Answer {
         Object run(Job job) throws Exception;
+    }
+
+    private static List<String> lines(UUID id) {
+        return logs.list(TEAM, id).stream().map(line -> line.attempt() + " " + line.text()).toList();
     }
 
     private static JobHandler handler(String type, Work work) {
@@ -578,8 +672,23 @@ class JobEngineTest {
             }
 
             @Override
-            public Object run(Job job) throws Exception {
+            public Object run(Job job, JobLog log) throws Exception {
                 return work.run(job);
+            }
+        };
+    }
+
+    private static JobHandler talking(String type, Talker work) {
+        return new JobHandler() {
+            @Override
+            public String type() {
+                return type;
+            }
+
+            @Override
+            public Object run(Job job, JobLog log) throws Exception {
+                work.run(job, log);
+                return null;
             }
         };
     }
@@ -594,7 +703,7 @@ class JobEngineTest {
                 Duration.ofSeconds(4), Duration.ofMillis(300),
                 Duration.ofMillis(50), Duration.ofSeconds(1));
         Worker worker = new Worker(jobs, new JobHandlers(List.of(handler)),
-                new StepInputs(jdbc, new JsonMapper()), new JsonMapper(), fast, dataSource, new JobMetrics(metrics));
+                new StepInputs(jdbc, new JsonMapper()), new JsonMapper(), fast, dataSource, new JobMetrics(metrics), logs);
         workers.add(worker);
         worker.start();
         return worker;

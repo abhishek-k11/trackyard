@@ -1,14 +1,66 @@
 import { Component, computed, effect, input, output, signal, untracked } from '@angular/core';
+import { JobType } from './api';
+import { liveData } from './live';
+import { Icon, IconName } from './ui/icon';
 
-const TYPE_TEXT: Record<string, string> = {
-  'http.request': 'Web request',
-  'demo.sleep': 'Wait (demo)',
-  'demo.flaky': 'Fail first, then work (demo)',
+/** The types that come with Trackyard, the most useful first. */
+const TYPES: Record<string, { icon: IconName; text: string; help: string }> = {
+  'http.request': {
+    icon: 'globe',
+    text: 'Web request',
+    help: 'Calls a web address and returns the answer.',
+  },
+  'table.summary': {
+    icon: 'sum',
+    text: 'Add up a table',
+    help: 'Counts, totals and averages, for the whole table and per group.',
+  },
+  'text.write': {
+    icon: 'text',
+    text: 'Write text',
+    help: 'Makes a message or report from earlier results.',
+  },
+  'email.send': { icon: 'mail', text: 'Send email', help: 'Sends a plain text email.' },
+  'alert.send': {
+    icon: 'bell',
+    text: 'Send alert',
+    help: 'Tells the team that a workflow failed. Trackyard adds these itself.',
+  },
+  'demo.sleep': {
+    icon: 'clock',
+    text: 'Wait',
+    help: 'Waits, then passes on a result if you set one.',
+  },
+  'demo.flaky': {
+    icon: 'bolt',
+    text: 'Fail on purpose',
+    help: 'For practice: fails a number of times first, so you can see retries.',
+  },
 };
 
 /** A readable name for a job type. Types from your own code keep the name they have there. */
 export function typeText(type: string): string {
-  return TYPE_TEXT[type] ?? type;
+  return TYPES[type]?.text ?? type;
+}
+
+export function typeIcon(type: string): IconName {
+  return TYPES[type]?.icon ?? 'box';
+}
+
+export function typeHelp(type: string): string {
+  return TYPES[type]?.help ?? '';
+}
+
+/** Loads the job types this server offers, in a sensible order. Your own types come first. */
+export function jobTypes() {
+  const loaded = liveData<JobType[]>(() => '/api/job-types');
+  const order = Object.keys(TYPES);
+  return {
+    value: computed(() => {
+      const types = loaded.value();
+      return types && [...types].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
+    }),
+  };
 }
 
 type Fields = Record<string, unknown>;
@@ -18,6 +70,9 @@ const KNOWN: Record<string, string[]> = {
   'http.request': ['method', 'url', 'headers', 'body'],
   'demo.sleep': ['seconds', 'result'],
   'demo.flaky': ['failures'],
+  'table.summary': ['table', 'groupBy', 'sum'],
+  'text.write': ['text'],
+  'email.send': ['to', 'subject', 'text'],
 };
 
 const isNumber = (value: unknown) => value === undefined || typeof value === 'number';
@@ -37,7 +92,9 @@ function readFields(type: string, payload: string): Fields | undefined {
     isObject(value) &&
     Object.keys(value).every((name) => KNOWN[type]?.includes(name)) &&
     [value['seconds'], value['failures']].every(isNumber) &&
-    [value['method'], value['url']].every(isText) &&
+    ['method', 'url', 'table', 'groupBy', 'sum', 'text', 'to', 'subject']
+      .map((name) => (value as Fields)[name])
+      .every(isText) &&
     (value['headers'] === undefined ||
       (isObject(value['headers']) && Object.values(value['headers']).every(isText)));
   return fits && KNOWN[type] ? (value as Fields) : undefined;
@@ -76,6 +133,7 @@ function parseHeaders(text: string): Fields | undefined {
 /** Edits what a job gets as input: simple fields for known types, and JSON for the rest. */
 @Component({
   selector: 'app-payload',
+  imports: [Icon],
   host: { class: 'grid gap-4' },
   template: `
     @if (asForm()) {
@@ -124,6 +182,71 @@ function parseHeaders(text: string): Fields | undefined {
               #headers
               [value]="text()['headers']"
               (input)="set('headers', headers.value)"
+            ></textarea>
+          </label>
+        }
+        @case ('table.summary') {
+          <label>
+            Table (CSV, first line has the column names)
+            <textarea
+              class="field"
+              spellcheck="false"
+              #table
+              rows="5"
+              [value]="text()['table']"
+              (input)="set('table', table.value)"
+            ></textarea>
+          </label>
+          <label>
+            Column to add up
+            <input class="field" #sum [value]="text()['sum']" (input)="set('sum', sum.value)" />
+          </label>
+          <label>
+            Column to group by (optional)
+            <input
+              class="field"
+              #groupBy
+              [value]="text()['groupBy']"
+              (input)="set('groupBy', groupBy.value)"
+            />
+          </label>
+        }
+        @case ('text.write') {
+          <label>
+            Text
+            <textarea
+              class="field"
+              spellcheck="false"
+              #words
+              rows="5"
+              [value]="text()['text']"
+              (input)="set('text', words.value)"
+            ></textarea>
+          </label>
+        }
+        @case ('email.send') {
+          <label>
+            To (one or more addresses, with commas)
+            <input class="field" #to [value]="text()['to']" (input)="set('to', to.value)" />
+          </label>
+          <label>
+            Subject
+            <input
+              class="field"
+              #subject
+              [value]="text()['subject']"
+              (input)="set('subject', subject.value)"
+            />
+          </label>
+          <label>
+            Message
+            <textarea
+              class="field"
+              spellcheck="false"
+              #words
+              rows="5"
+              [value]="text()['text']"
+              (input)="set('text', words.value)"
             ></textarea>
           </label>
         }
@@ -181,10 +304,11 @@ function parseHeaders(text: string): Fields | undefined {
     @if (hasForm()) {
       <button
         type="button"
-        class="link w-fit text-sm disabled:no-underline"
+        class="button ghost small -mt-1 w-fit -ml-3"
         [disabled]="!asForm() && !fits()"
         (click)="wantsJson.set(asForm())"
       >
+        <app-icon [name]="asForm() ? 'code' : 'form'" />
         {{ asForm() ? 'Edit as JSON' : fits() ? 'Use the form' : "The form can't show this JSON" }}
       </button>
     }
@@ -226,26 +350,48 @@ export class PayloadEditor {
       seconds: show(fields['seconds']),
       result: show(fields['result']),
       failures: show(fields['failures']),
+      table: show(fields['table']),
+      groupBy: show(fields['groupBy']),
+      sum: show(fields['sum']),
+      text: show(fields['text']),
+      to: show(fields['to']),
+      subject: show(fields['subject']),
     });
   }
 
   protected set(name: string, typed: string): void {
     this.text.update((text) => ({ ...text, [name]: typed }));
-    const { method, url, headers, body, seconds, result, failures } = this.text();
-    const number = (text: string) => (text === '' ? undefined : Number(text));
     // JSON.stringify leaves out everything that is undefined
-    const payload: Fields =
-      this.type() === 'http.request'
-        ? {
-            method,
-            url: url.trim(),
-            headers: parseHeaders(headers),
-            body: method === 'GET' ? undefined : textOrJson(body),
-          }
-        : this.type() === 'demo.sleep'
-          ? { seconds: number(seconds), result: textOrJson(result) }
-          : { failures: number(failures) };
-    this.send(JSON.stringify(payload));
+    this.send(JSON.stringify(this.payload(this.text())));
+  }
+
+  private payload(typed: Record<string, string>): Fields {
+    const number = (text: string) => (text === '' ? undefined : Number(text));
+    switch (this.type()) {
+      case 'http.request': {
+        const { method, url, headers, body } = typed;
+        return {
+          method,
+          url: url.trim(),
+          headers: parseHeaders(headers),
+          body: method === 'GET' ? undefined : textOrJson(body),
+        };
+      }
+      case 'table.summary':
+        return {
+          table: typed['table'],
+          groupBy: typed['groupBy'].trim() || undefined,
+          sum: typed['sum'].trim(),
+        };
+      case 'text.write':
+        return { text: typed['text'] };
+      case 'email.send':
+        return { to: typed['to'], subject: typed['subject'], text: typed['text'] };
+      case 'demo.sleep':
+        return { seconds: number(typed['seconds']), result: textOrJson(typed['result']) };
+      default:
+        return { failures: number(typed['failures']) };
+    }
   }
 
   /** In JSON mode the boxes of the form are out of date, so they are filled again when needed. */

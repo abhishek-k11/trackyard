@@ -1,15 +1,21 @@
 package dev.trackyard.api;
 
 import dev.trackyard.account.AccountProperties;
-import dev.trackyard.account.Accounts;
 import dev.trackyard.account.Accounts.Profile;
+import dev.trackyard.account.Accounts;
 import dev.trackyard.account.AttemptLimiter;
 import dev.trackyard.account.Caller;
 import dev.trackyard.account.Teams;
 import dev.trackyard.demo.DemoTeams;
+import dev.trackyard.email.EmailProperties;
+import dev.trackyard.email.Mailer;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -31,6 +37,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/auth")
 public class AuthController {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthController.class);
+
     private final Accounts accounts;
     private final Teams teams;
     private final DemoTeams demos;
@@ -38,12 +46,18 @@ public class AuthController {
     /** Slows down password guessing. */
     private final AttemptLimiter wrongPasswords = new AttemptLimiter(10, Duration.ofMinutes(15));
     private final AttemptLimiter newDemos = new AttemptLimiter(10, Duration.ofHours(1));
+    private final AttemptLimiter resetEmails = new AttemptLimiter(5, Duration.ofHours(1));
+    private final Mailer mailer;
+    private final EmailProperties email;
 
-    public AuthController(Accounts accounts, Teams teams, DemoTeams demos, AccountProperties settings) {
+    public AuthController(Accounts accounts, Teams teams, DemoTeams demos, AccountProperties settings,
+            Mailer mailer, EmailProperties email) {
         this.accounts = accounts;
         this.teams = teams;
         this.demos = demos;
         this.settings = settings;
+        this.mailer = mailer;
+        this.email = email;
     }
 
     /** With an {@code invite}, the team name is not used. */
@@ -56,8 +70,14 @@ public class AuthController {
     public record Invite(String teamName) {
     }
 
+    public record ForgotRequest(String email) {
+    }
+
+    public record ResetRequest(String token, String password) {
+    }
+
     /** What the login page should offer. */
-    public record Options(boolean signup, boolean demo) {
+    public record Options(boolean signup, boolean demo, boolean reset) {
     }
 
     public record PasswordRequest(String current, String next) {
@@ -68,7 +88,7 @@ public class AuthController {
 
     @GetMapping("/options")
     public Options options() {
-        return new Options(settings.signup(), settings.demo());
+        return new Options(settings.signup(), settings.demo(), mailer.isReady());
     }
 
     /**
@@ -136,6 +156,52 @@ public class AuthController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
         wrongPasswords.reset(who);
+    }
+
+    /**
+     * Emails a link for a new password. The answer is always the same, so nobody
+     * can find out who has an account.
+     */
+    @PostMapping("/forgot")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void forgot(@RequestBody ForgotRequest body, HttpServletRequest request) {
+        if (!mailer.isReady()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This server can't send emails");
+        }
+        String address = body.email() == null ? "" : body.email().strip().toLowerCase(Locale.ROOT);
+        for (String who : List.of("email " + address, "from " + request.getRemoteAddr())) {
+            if (resetEmails.isBlocked(who)) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many tries. Try again in an hour.");
+            }
+            resetEmails.count(who);
+        }
+        // On its own thread, because the time it takes would also give away who has an account
+        Thread.startVirtualThread(() -> sendResetLink(address));
+    }
+
+    private void sendResetLink(String address) {
+        try {
+            accounts.startReset(address).ifPresent(token -> mailer.send(List.of(address), "Choose a new password", """
+                    Someone asked for a new password for your Trackyard account.
+
+                    Open this link within an hour to choose one:
+                    %s/reset?token=%s
+
+                    If it wasn't you, you can ignore this email. Your password stays the same.
+                    """.formatted(email.appUrl().replaceAll("/+$", ""), token)));
+        } catch (RuntimeException e) {
+            log.error("Could not send a password email", e);
+        }
+    }
+
+    @PostMapping("/reset")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void reset(@RequestBody ResetRequest body) {
+        try {
+            accounts.finishReset(body.token(), body.password());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     /** Lets a visitor in without an account, in a new team with examples. */

@@ -1,6 +1,7 @@
 package dev.trackyard.api;
 
 import dev.trackyard.account.Caller;
+import dev.trackyard.demo.Examples;
 import dev.trackyard.worker.JobHandlers;
 import dev.trackyard.workflow.Schedule;
 import dev.trackyard.workflow.Step;
@@ -12,6 +13,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -35,11 +39,14 @@ public class WorkflowController {
     private final WorkflowRepository workflows;
     private final JobHandlers handlers;
     private final DemoLimits demoLimits;
+    private final Examples examples;
 
-    public WorkflowController(WorkflowRepository workflows, JobHandlers handlers, DemoLimits demoLimits) {
+    public WorkflowController(WorkflowRepository workflows, JobHandlers handlers, DemoLimits demoLimits,
+            Examples examples) {
         this.workflows = workflows;
         this.handlers = handlers;
         this.demoLimits = demoLimits;
+        this.examples = examples;
     }
 
     /** Without a {@code schedule}, the workflow only starts by hand. */
@@ -53,6 +60,21 @@ public class WorkflowController {
         demoLimits.checkWorkflows(caller);
         return workflows.create(caller.teamId(), request.name(), request.steps(), request.schedule())
                 .orElseThrow(WorkflowController::nameTaken);
+    }
+
+    /** Adds two workflows to learn from. Ones that are already there stay as they are. */
+    @PostMapping("/workflows/examples")
+    @ResponseStatus(HttpStatus.CREATED)
+    public List<Workflow> addExamples(@AuthenticationPrincipal Caller caller, @RequestParam(defaultValue = "UTC") String zone) {
+        demoLimits.checkWorkflows(caller);
+        try {
+            ZoneId.of(zone);
+        } catch (DateTimeException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown time zone '" + zone + "'");
+        }
+        examples.addReport(caller.teamId(), zone);
+        examples.addBrokenImport(caller.teamId());
+        return list(caller);
     }
 
     /** Changes a workflow. Runs that already started are not affected. */
@@ -102,10 +124,11 @@ public class WorkflowController {
         return workflows.listRuns(caller.teamId(), get(caller, id).id());
     }
 
-    /** The newest run of each workflow, for an overview. */
+    /** The newest runs of each workflow, for an overview. {@code each} says how many, up to 20. */
     @GetMapping("/runs/latest")
-    public List<WorkflowRun> listLatestRuns(@AuthenticationPrincipal Caller caller) {
-        return workflows.listLatestRuns(caller.teamId());
+    public List<WorkflowRun> listLatestRuns(
+            @AuthenticationPrincipal Caller caller, @RequestParam(defaultValue = "1") int each) {
+        return workflows.listLatestRuns(caller.teamId(), Math.clamp(each, 1, 20));
     }
 
     /** Stops a run. What has finished stays finished. */

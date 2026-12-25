@@ -1,6 +1,7 @@
 package dev.trackyard.worker;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLogs;
 import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
 import dev.trackyard.job.JobStatus;
@@ -54,6 +55,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private final WorkerProperties settings;
     private final DataSource dataSource;
     private final JobMetrics metrics;
+    private final JobLogs logs;
     private final String id = hostName() + "-" + UUID.randomUUID().toString().substring(0, 8);
 
     private final Semaphore slots;
@@ -66,7 +68,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private Thread poller;
 
     public Worker(JobRepository jobs, JobHandlers handlers, StepInputs inputs, JsonMapper json,
-            WorkerProperties settings, DataSource dataSource, JobMetrics metrics) {
+            WorkerProperties settings, DataSource dataSource, JobMetrics metrics, JobLogs logs) {
         this.jobs = jobs;
         this.handlers = handlers;
         this.inputs = inputs;
@@ -74,6 +76,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
         this.settings = settings;
         this.dataSource = dataSource;
         this.metrics = metrics;
+        this.logs = logs;
         this.slots = new Semaphore(settings.concurrency());
     }
 
@@ -86,7 +89,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
         long interval = settings.heartbeatInterval().toMillis();
         heartbeats = Executors.newSingleThreadScheduledExecutor();
         heartbeats.scheduleWithFixedDelay(this::heartbeat, interval, interval, TimeUnit.MILLISECONDS);
-        metrics.watch(settings.concurrency(), running::size);
+        metrics.watch(settings.concurrency(), running::size, handlers.types());
         listener = new NewsListener(dataSource, JobNews.READY, this);
         poller = Thread.ofPlatform().name("job-poller").start(this::poll);
         log.info("Worker {} started with {} slots for {}", id, settings.concurrency(), handlers.types());
@@ -151,7 +154,7 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
             run.begin();
             if (error == null) {
                 try {
-                    result = toJson(handlers.get(job.type()).run(job));
+                    result = toJson(handlers.get(job.type()).run(job, logs.open(job)));
                 } catch (Throwable e) {
                     error = e;
                 }
@@ -211,11 +214,14 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
     private boolean saveFailure(Job job, String message, boolean dead) {
         if (dead) {
             log.warn("Job {} ({}) is dead after attempt {}: {}", job.id(), job.type(), job.attempts(), message);
+            logs.write(job, "Failed: " + message);
             return jobs.bury(job, message);
         }
         Duration delay = settings.retryDelay(job.attempts());
         log.warn("Job {} ({}) failed attempt {} of {}, retrying in {} ms: {}", job.id(), job.type(),
                 job.attempts(), job.maxAttempts(), delay.toMillis(), message);
+        logs.write(job, "Attempt " + job.attempts() + " of " + job.maxAttempts() + " failed: " + message
+                + ". Trying again in " + Math.max(1, delay.toSeconds()) + " s");
         return jobs.retryLater(job, message, delay);
     }
 
@@ -236,6 +242,8 @@ public class Worker implements SmartLifecycle, NewsListener.Audience {
             for (Job job : recovered) {
                 log.warn("Recovered job {}: {}{}", job.id(), job.lastError(),
                         job.status() == JobStatus.DEAD ? " (no attempts left)" : "");
+                logs.write(job, job.lastError()
+                        + (job.status() == JobStatus.DEAD ? ". No attempts are left" : ". Another worker takes over"));
             }
         } catch (RuntimeException e) {
             // Must not escape, or the scheduler would never run this again

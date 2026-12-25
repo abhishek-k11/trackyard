@@ -6,6 +6,7 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
@@ -33,13 +34,19 @@ public class JobMetrics {
     }
 
     /** Shows how many jobs a worker can run at once, and how many it is running. */
-    void watch(int slots, Supplier<Number> running) {
+    void watch(int slots, Supplier<Number> running, Set<String> types) {
         Gauge.builder("trackyard.worker.slots", () -> slots)
                 .description("Jobs this worker can run at the same time")
                 .register(registry);
         Gauge.builder("trackyard.worker.running", running)
                 .description("Jobs this worker is running now")
                 .register(registry);
+        // Prometheus only sees a counter grow if it saw it before. Without these zeros, it would miss the first failure
+        for (String type : types) {
+            for (Outcome outcome : Outcome.values()) {
+                runs(type, outcome);
+            }
+        }
     }
 
     /** Records how long the job waited since it was allowed to start. */
@@ -53,13 +60,16 @@ public class JobMetrics {
     }
 
     void finished(Job job, Outcome outcome, Duration time) {
-        Timer.builder("trackyard.job.run")
+        runs(job.type(), outcome).record(time);
+    }
+
+    private Timer runs(String type, Outcome outcome) {
+        return Timer.builder("trackyard.job.run")
                 .description("Time a job ran")
-                .tag("type", job.type())
+                .tag("type", type)
                 .tag("outcome", outcome.name().toLowerCase())
                 .serviceLevelObjectives(RUN_STEPS)
-                .register(registry)
-                .record(time);
+                .register(registry);
     }
 
     void recovered(int jobs) {

@@ -182,15 +182,23 @@ public class JobRepository {
                     ELSE 'PENDING' END
                 WHERE workflow_run_id = ? AND status IN ('BLOCKED', 'CANCELLED')
                 """, runId, runId);
+        // When the run fails, its team's alerts are added as jobs in the same transaction, so a crash can't lose them
         jdbc.update("""
-                UPDATE workflow_runs run
-                SET status = steps.status, finished_at = CASE WHEN steps.status <> 'RUNNING' THEN now() END
-                FROM (SELECT CASE
-                          WHEN bool_or(status IN ('BLOCKED', 'PENDING', 'RUNNING')) THEN 'RUNNING'
-                          WHEN bool_or(status = 'DEAD') THEN 'FAILED'
-                          ELSE 'COMPLETED' END AS status
-                      FROM jobs WHERE workflow_run_id = ?) steps
-                WHERE run.id = ?
+                WITH changed AS (
+                    UPDATE workflow_runs run
+                    SET status = steps.status, finished_at = CASE WHEN steps.status <> 'RUNNING' THEN now() END
+                    FROM (SELECT CASE
+                              WHEN bool_or(status IN ('BLOCKED', 'PENDING', 'RUNNING')) THEN 'RUNNING'
+                              WHEN bool_or(status = 'DEAD') THEN 'FAILED'
+                              ELSE 'COMPLETED' END AS status
+                          FROM jobs WHERE workflow_run_id = ?) steps
+                    WHERE run.id = ? AND run.status <> steps.status
+                    RETURNING run.*)
+                INSERT INTO jobs (team_id, type, payload)
+                SELECT t.id, 'alert.send', jsonb_build_object('to', place.name, 'runId', changed.id)
+                FROM changed JOIN workflows w ON w.id = changed.workflow_id JOIN teams t ON t.id = w.team_id
+                    CROSS JOIN LATERAL (VALUES ('email', t.alert_emails), ('slack', t.alert_slack_url)) place (name, address)
+                WHERE changed.status = 'FAILED' AND place.address IS NOT NULL
                 """, runId, runId);
     }
 

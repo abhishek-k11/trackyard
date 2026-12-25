@@ -10,6 +10,7 @@ import dev.trackyard.account.AttemptLimiter;
 import dev.trackyard.account.Caller;
 import dev.trackyard.account.Teams;
 import dev.trackyard.demo.DemoTeams;
+import dev.trackyard.demo.Examples;
 import dev.trackyard.job.Job;
 import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
@@ -54,7 +55,7 @@ class TeamTest {
         workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
         accounts = new Accounts(jdbc, transaction, new BCryptPasswordEncoder());
         teams = new Teams(jdbc);
-        demos = new DemoTeams(accounts, workflows, jdbc, transaction, new JsonMapper());
+        demos = new DemoTeams(accounts, new Examples(workflows, new JsonMapper()), workflows, jdbc, transaction);
     }
 
     @BeforeEach
@@ -101,7 +102,7 @@ class TeamTest {
         assertTrue(workflows.update(bob, workflow.id(), "stolen", steps, null).isEmpty());
         assertTrue(workflows.findRun(bob, run).isEmpty());
         assertTrue(workflows.listRuns(bob, workflow.id()).isEmpty());
-        assertTrue(workflows.listLatestRuns(bob).isEmpty());
+        assertTrue(workflows.listLatestRuns(bob, 20).isEmpty());
         assertFalse(workflows.cancelRun(bob, run));
         assertFalse(workflows.delete(bob, workflow.id()));
         assertTrue(workflows.create(bob, "report", steps, null).isPresent()); // names are per team
@@ -241,6 +242,26 @@ class TeamTest {
         assertEquals(user, accounts.checkPassword("ann@example.com", "a new password").orElseThrow());
     }
 
+    @Test
+    void resetLinkWorksOnceAndLogsOutEverywhere() {
+        UUID user = signUp("ann@example.com").userId();
+        String session = accounts.startSession(user);
+        assertTrue(accounts.startReset("nobody@example.com").isEmpty());
+        String link = accounts.startReset(" Ann@Example.com ").orElseThrow();
+        String other = accounts.startReset("ann@example.com").orElseThrow();
+
+        assertThrows(IllegalArgumentException.class, () -> accounts.finishReset(link, "short"));
+        accounts.finishReset(link, "a new password");
+        assertEquals(user, accounts.checkPassword("ann@example.com", "a new password").orElseThrow());
+        assertTrue(accounts.findBySession(session).isEmpty());
+        for (String used : List.of(link, other, "made up")) {
+            assertThrows(IllegalArgumentException.class, () -> accounts.finishReset(used, "another password"));
+        }
+        String late = accounts.startReset("ann@example.com").orElseThrow();
+        jdbc.update("UPDATE password_resets SET expires_at = now() - interval '1 second'");
+        assertThrows(IllegalArgumentException.class, () -> accounts.finishReset(late, "another password"));
+    }
+
     // --- Demo
 
     @Test
@@ -249,7 +270,7 @@ class TeamTest {
         DemoTeams.Demo second = demos.create();
         assertTrue(first.demo());
         assertEquals(2, workflows.list(first.teamId()).size());
-        assertEquals(4, jobs.list(first.teamId(), null, null, 50).size());
+        assertEquals(5, jobs.list(first.teamId(), null, null, 50).size());
         assertTrue(workflows.findRun(first.teamId(), second.runId()).isEmpty());
         // Visitors must not get what belongs to the owner of the server
         assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), signUp("ann@example.com").teamId());
@@ -267,7 +288,7 @@ class TeamTest {
         assertTrue(teams.members(old.teamId()).isEmpty());
         assertTrue(jobs.list(old.teamId(), null, null, 50).isEmpty());
         assertEquals(1, teams.members(recent.teamId()).size());
-        assertEquals(4, jobs.list(recent.teamId(), null, null, 50).size());
+        assertEquals(5, jobs.list(recent.teamId(), null, null, 50).size());
         assertEquals(1, teams.members(ann.teamId()).size()); // a normal team stays, however old
     }
 

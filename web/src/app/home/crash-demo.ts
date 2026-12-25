@@ -1,5 +1,6 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { Point } from '../api';
+import { Icon } from '../ui/icon';
 
 /** Seconds that each part of a job's trip takes. */
 const TRAVEL = 0.9;
@@ -47,7 +48,8 @@ const TRACKS = STOPS.map((stop) => ({ stop, into: bend(QUEUE, stop), out: bend(s
 /** A small simulation in the browser. Visitors can crash a worker and watch its job survive. */
 @Component({
   selector: 'app-crash-demo',
-  host: { class: 'border-rule bg-surface block rounded-lg border p-4 sm:p-6' },
+  imports: [Icon],
+  host: { class: 'panel paper block p-4 sm:p-6' },
   template: `
     <svg viewBox="0 0 540 300" class="block w-full" aria-hidden="true">
       @for (track of tracks; track $index) {
@@ -102,8 +104,11 @@ const TRACKS = STOPS.map((stop) => ({ stop, into: bend(QUEUE, stop), out: bend(s
     <p role="status" class="mt-2 min-h-12 text-center">{{ news() }}</p>
     <div class="mt-2 flex flex-wrap justify-center gap-3">
       @for (worker of workers(); track $index) {
-        <button type="button" class="button" (click)="toggle($index)">
-          {{ worker.alive ? 'Crash' : 'Restart' }} worker {{ $index + 1 }}
+        <button type="button" class="button" [class.danger]="worker.alive" (click)="toggle($index)">
+          <app-icon [name]="worker.alive ? 'bolt' : 'retry'" />{{
+            worker.alive ? 'Crash' : 'Restart'
+          }}
+          worker {{ $index + 1 }}
         </button>
       }
     </div>
@@ -123,7 +128,7 @@ export class CrashDemo {
   protected readonly dots = signal<(Point & { id: number })[]>([]);
   /** The job that lost its worker, until it is finished. */
   protected readonly rescued = signal<number | undefined>(undefined);
-  protected readonly news = signal('Two workers take jobs from one queue. Crash one of them.');
+  protected readonly news = signal('A simulation: two workers share one queue. Crash one of them.');
 
   private nextId = 6;
   private readonly calm = matchMedia('(prefers-reduced-motion: reduce)').matches;

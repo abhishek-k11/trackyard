@@ -18,6 +18,7 @@ public record WorkflowRun(
 
     public enum Status { RUNNING, COMPLETED, FAILED, CANCELLED }
 
+    /** {@code now} is the last line of a running step's log. */
     public record StepRun(
             UUID jobId,
             String name,
@@ -26,6 +27,7 @@ public record WorkflowRun(
             int attempts,
             @JsonRawValue String result,
             String lastError,
+            String now,
             List<String> dependsOn,
             Instant startedAt,
             Instant finishedAt) {

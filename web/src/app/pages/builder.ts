@@ -9,14 +9,17 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { Api, JobType, Point, Schedule, Step, Workflow, WorkflowRun } from '../api';
+import { Api, Point, Schedule, Step, Workflow, WorkflowRun } from '../api';
 import { parsePayload, when } from '../format';
 import { Graph, Selection } from '../graph/graph';
 import { COLUMN, Edge, ROW, layout, leadsTo } from '../graph/layout';
 import { errorMessage, liveData } from '../live';
-import { PayloadEditor, typeText } from '../payload';
+import { PayloadEditor, jobTypes, typeHelp, typeText } from '../payload';
 import { ScheduleEditor } from '../schedule';
-import { StatusBadge } from '../status-badge';
+import { StatusBadge } from '../ui/status-badge';
+import { Toast } from '../ui/toast';
+import { Confirm } from '../ui/confirm';
+import { Icon } from '../ui/icon';
 
 /** A step while it's being edited. The id never changes, so renaming keeps its lines. */
 interface Draft extends Point {
@@ -29,13 +32,13 @@ interface Draft extends Point {
 
 @Component({
   selector: 'app-builder',
-  imports: [Graph, PayloadEditor, ScheduleEditor, StatusBadge, RouterLink],
+  imports: [Graph, Icon, PayloadEditor, RouterLink, ScheduleEditor, StatusBadge],
   template: `
     <div class="flex flex-wrap items-end gap-3">
       <label class="min-w-60 flex-1">
         Workflow name
         <input
-          class="field text-xl font-bold"
+          class="field text-lg font-bold"
           #title
           [value]="name()"
           (input)="rename(title.value)"
@@ -44,7 +47,7 @@ interface Draft extends Point {
         />
       </label>
       <button type="button" class="button" [disabled]="busy() || !dirty()" (click)="save()">
-        Save workflow
+        <app-icon name="save" />Save workflow
       </button>
       <button
         type="button"
@@ -52,7 +55,7 @@ interface Draft extends Point {
         [disabled]="busy() || !drafts().length"
         (click)="run()"
       >
-        {{ dirty() ? 'Save and run' : 'Run' }}
+        <app-icon [name]="busy() ? 'spinner' : 'play'" />{{ dirty() ? 'Save and run' : 'Run' }}
       </button>
     </div>
     @if (problem(); as text) {
@@ -78,18 +81,24 @@ interface Draft extends Point {
           </p>
         }
         <div class="absolute top-3 left-3 flex gap-2">
-          <button type="button" class="button" (click)="add()">Add step</button>
+          <button type="button" class="button primary" (click)="add()">
+            <app-icon name="plus" />Add step
+          </button>
           @if (edges().length) {
-            <button type="button" class="button" (click)="tidy(graph)">Tidy up</button>
+            <button type="button" class="button" (click)="tidy(graph)">
+              <app-icon name="tidy" />Tidy up
+            </button>
           }
         </div>
       </div>
 
-      <aside class="border-rule rounded-lg border bg-surface p-4">
+      <aside class="panel p-5">
         @if (step(); as current) {
-          <div class="flex items-baseline justify-between gap-3">
+          <div class="flex items-center justify-between gap-3">
             <h2>Step</h2>
-            <button type="button" class="link" (click)="graph.deselect()">Workflow settings</button>
+            <button type="button" class="button ghost small -mr-2" (click)="graph.deselect()">
+              <app-icon name="settings" />Workflow settings
+            </button>
           </div>
           <div class="mt-3 grid gap-4">
             <label>
@@ -110,6 +119,9 @@ interface Draft extends Point {
                   </option>
                 }
               </select>
+              @if (typeHelp(current.type); as help) {
+                <span class="text-soft mt-1 block text-sm font-normal">{{ help }}</span>
+              }
             </label>
             <!-- A new editor for each step, so nothing typed for one ends up in another -->
             @for (id of [current.id]; track id) {
@@ -154,7 +166,7 @@ interface Draft extends Point {
                           : disconnect({ from: other.id, to: current.id })
                       "
                     />
-                    <span class="pt-0.5" [class.text-soft]="other.loop"
+                    <span [class.text-soft]="other.loop"
                       >{{ other.name || 'No name' }}{{ other.loop ? ' (comes later)' : '' }}</span
                     >
                   </label>
@@ -162,18 +174,24 @@ interface Draft extends Point {
               </fieldset>
             }
             <div class="flex flex-wrap gap-2">
-              <button type="button" class="button" (click)="add(current)">Add next step</button>
-              <button type="button" class="button" (click)="remove(current)">Remove step</button>
+              <button type="button" class="button" (click)="add(current)">
+                <app-icon name="plus" />Add next step
+              </button>
+              <button type="button" class="button danger" (click)="remove(current)">
+                <app-icon name="trash" />Remove
+              </button>
             </div>
           </div>
         } @else if (line(); as current) {
-          <div class="flex items-baseline justify-between gap-3">
+          <div class="flex items-center justify-between gap-3">
             <h2>Line</h2>
-            <button type="button" class="link" (click)="graph.deselect()">Workflow settings</button>
+            <button type="button" class="button ghost small -mr-2" (click)="graph.deselect()">
+              <app-icon name="settings" />Workflow settings
+            </button>
           </div>
           <p class="mt-2">{{ nameOf(current.to) }} waits for {{ nameOf(current.from) }}.</p>
-          <button type="button" class="button mt-4" (click)="disconnect(current)">
-            Remove line
+          <button type="button" class="button danger mt-4" (click)="disconnect(current)">
+            <app-icon name="trash" />Remove line
           </button>
         } @else {
           <h2 class="mb-2">Schedule</h2>
@@ -188,30 +206,18 @@ interface Draft extends Point {
             <h2 class="mt-6">Latest runs</h2>
             @for (item of runs.value(); track item.id) {
               <a
-                class="border-rule flex justify-between gap-3 border-b py-2 last:border-0"
+                class="row -mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2"
                 [routerLink]="['/runs', item.id]"
               >
                 <app-status [status]="item.status" />
-                <span class="text-soft pt-0.5 text-right">{{ when(item.createdAt) }}</span>
+                <span class="text-soft text-right">{{ when(item.createdAt) }}</span>
               </a>
             } @empty {
               <p class="mt-2">This workflow hasn't run yet.</p>
             }
-            @if (confirming()) {
-              <p class="mt-6">Delete this workflow and all its runs? This can't be undone.</p>
-              <div class="mt-2 flex flex-wrap gap-2">
-                <button type="button" class="button primary" [disabled]="busy()" (click)="delete()">
-                  Delete
-                </button>
-                <button type="button" class="button" (click)="confirming.set(false)">
-                  Keep it
-                </button>
-              </div>
-            } @else {
-              <button type="button" class="link mt-6" (click)="confirming.set(true)">
-                Delete workflow
-              </button>
-            }
+            <button type="button" class="button danger mt-6" [disabled]="busy()" (click)="delete()">
+              <app-icon name="trash" />Delete workflow
+            </button>
           }
         }
       </aside>
@@ -220,7 +226,9 @@ interface Draft extends Point {
 })
 export class BuilderPage {
   private readonly api = inject(Api);
+  private readonly toast = inject(Toast);
   private readonly router = inject(Router);
+  private readonly confirm = inject(Confirm);
 
   /** From the address: a workflow id, or "new". */
   readonly id = input.required<string>();
@@ -229,18 +237,18 @@ export class BuilderPage {
 
   protected readonly when = when;
   protected readonly typeText = typeText;
+  protected readonly typeHelp = typeHelp;
   protected readonly name = signal('');
   protected readonly drafts = signal<Draft[]>([]);
   protected readonly edges = signal<Edge[]>([]);
   protected readonly selection = signal<Selection>(null);
   protected readonly schedule = signal<Schedule | null>(null);
-  protected readonly confirming = signal(false);
   protected readonly dirty = signal(false);
   protected readonly busy = signal(false);
   protected readonly problem = signal<string | undefined>(undefined);
   protected readonly savedId = computed(() => (this.id() === 'new' ? undefined : this.id()));
 
-  protected readonly types = liveData<JobType[]>(() => '/api/job-types');
+  protected readonly types = jobTypes();
   protected readonly runs = liveData<WorkflowRun[]>(() =>
     this.savedId() ? `/api/workflows/${this.savedId()}/runs` : undefined,
   );
@@ -288,8 +296,16 @@ export class BuilderPage {
   }
 
   /** The router asks this before leaving the page. */
-  canLeave(): boolean {
-    return !this.dirty() || confirm('Leave without saving your changes?');
+  canLeave(): boolean | Promise<boolean> {
+    return (
+      !this.dirty() ||
+      this.confirm.ask({
+        title: 'Leave without saving?',
+        text: 'Your changes to this workflow will be lost.',
+        action: 'Leave',
+        cancel: 'Stay',
+      })
+    );
   }
 
   private async load(id: string): Promise<void> {
@@ -313,7 +329,6 @@ export class BuilderPage {
     const drawn = steps.every((step) => step.position);
     this.name.set(workflow?.name ?? '');
     this.schedule.set(workflow?.schedule ?? null);
-    this.confirming.set(false);
     this.edges.set(edges);
     this.drafts.set(
       steps.map((step) => {
@@ -337,10 +352,19 @@ export class BuilderPage {
     this.dirty.set(true);
   }
 
-  protected delete(): Promise<void> {
-    return this.attempt(async () => {
+  protected async delete(): Promise<void> {
+    const sure = await this.confirm.ask({
+      title: `Delete ${this.name()}?`,
+      text: "This also deletes all its runs. It can't be undone.",
+      action: 'Delete',
+    });
+    if (!sure) {
+      return;
+    }
+    await this.attempt(async () => {
       await this.api.deleteWorkflow(this.savedId()!);
       this.dirty.set(false);
+      this.toast.show('Workflow deleted');
       await this.router.navigate(['/workflows']);
     });
   }
@@ -444,7 +468,10 @@ export class BuilderPage {
   }
 
   protected save(): Promise<void> {
-    return this.attempt(async () => void (await this.saveNow()));
+    return this.attempt(async () => {
+      await this.saveNow();
+      this.toast.show('Workflow saved');
+    });
   }
 
   protected run(): Promise<void> {

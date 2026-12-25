@@ -1,6 +1,7 @@
 package dev.trackyard.handlers;
 
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLog;
 import dev.trackyard.worker.JobHandler;
 import dev.trackyard.worker.PermanentJobException;
 import java.io.IOException;
@@ -54,9 +55,13 @@ public class HttpHandler implements JobHandler {
     }
 
     @Override
-    public Object run(Job job) throws Exception {
+    public Object run(Job job, JobLog log) throws Exception {
         HttpRequest request = request(job);
         checkAddress(request.uri());
+        // Without the part after the question mark, which often holds a key
+        log.write("Calling " + request.method() + " " + request.uri().getScheme() + "://" + request.uri().getHost()
+                + request.uri().getRawPath());
+        long start = System.nanoTime();
         HttpResponse<InputStream> response = http.send(request, BodyHandlers.ofInputStream());
         String body;
         try (InputStream in = response.body()) {
@@ -67,6 +72,8 @@ public class HttpHandler implements JobHandler {
             body = new String(bytes, StandardCharsets.UTF_8);
         }
         int status = response.statusCode();
+        log.write("The server answered " + status + " after " + (System.nanoTime() - start) / 1_000_000 + " ms, with "
+                + body.length() + " characters");
         if (status >= 300) {
             String message = "The server answered " + status + ": " + body.substring(0, Math.min(300, body.length()));
             // Trying again only helps when the server is busy or broken, not when the request is wrong

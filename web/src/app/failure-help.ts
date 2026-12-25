@@ -4,6 +4,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { catchError, of } from 'rxjs';
 import { Api, Explanation, Help } from './api';
 import { errorMessage } from './live';
+import { Icon } from './ui/icon';
 
 /** Asks once whether the server can explain failures. That only changes with a restart. */
 @Injectable({ providedIn: 'root' })
@@ -18,12 +19,13 @@ class HelpState {
 /** A button that explains why a job failed. Without an API key, it says how to add one. */
 @Component({
   selector: 'app-failure-help',
+  imports: [Icon],
   host: { class: 'block' },
   template: `
     @if (help.value()?.state; as state) {
       @if (state !== 'OFF') {
         @if (answer(); as text) {
-          <section class="border-route bg-surface mt-3 max-w-3xl border-l-4 py-1 pl-4">
+          <section class="note mt-3 max-w-3xl">
             <h3 class="font-bold">{{ text.summary }}</h3>
             <p class="mt-2">{{ text.cause }}</p>
             <h4 class="mt-3 font-semibold">What to do</h4>
@@ -43,6 +45,7 @@ class HelpState {
           </section>
         } @else {
           <button type="button" class="button mt-3" [disabled]="busy()" (click)="ask(state)">
+            <app-icon [name]="busy() ? 'spinner' : 'sparkle'" class="text-route" />
             {{ busy() ? 'Reading the error…' : 'Explain with AI' }}
           </button>
           @if (state === 'READY') {
@@ -52,7 +55,7 @@ class HelpState {
           }
         }
         @if (needsKey()) {
-          <section class="border-route bg-surface mt-3 max-w-3xl border-l-4 py-1 pl-4">
+          <section class="note mt-3 max-w-3xl">
             <h3 class="font-bold">This needs an API key</h3>
             <ol class="mt-2 list-decimal pl-5">
               <li>

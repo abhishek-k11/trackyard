@@ -8,11 +8,14 @@ import com.sun.net.httpserver.HttpServer;
 import dev.trackyard.handlers.HttpHandler;
 import dev.trackyard.handlers.HttpProperties;
 import dev.trackyard.job.Job;
+import dev.trackyard.job.JobLog;
 import dev.trackyard.job.JobStatus;
 import dev.trackyard.worker.PermanentJobException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -25,6 +28,8 @@ class HttpHandlerTest {
 
     private final HttpHandler open = new HttpHandler(new JsonMapper(), new HttpProperties(true));
     private final HttpHandler safe = new HttpHandler(new JsonMapper(), new HttpProperties(false));
+    private final List<String> lines = new ArrayList<>();
+    private final JobLog log = lines::add;
     private HttpServer server;
 
     @BeforeEach
@@ -57,20 +62,27 @@ class HttpHandlerTest {
     void sendsJsonAndReturnsTheAnswer() throws Exception {
         Job job = job("{\"method\":\"post\",\"url\":\"" + url("/") + "\",\"body\":{\"a\":1}}");
         assertEquals(Map.of("status", 200, "body", Map.of("method", "POST", "type", "application/json",
-                "key", job.id().toString(), "sent", "{\"a\":1}")), open.run(job));
+                "key", job.id().toString(), "sent", "{\"a\":1}")), open.run(job, log));
+    }
+
+    @Test
+    void theLogLeavesOutTheQuery() throws Exception {
+        open.run(get(url("/orders?key=secret")), log);
+        assertTrue(lines.getFirst().endsWith("/orders"), lines.toString());
+        assertTrue(lines.getLast().startsWith("The server answered 200"), lines.toString());
     }
 
     @Test
     void onlyProblemsOfTheServerAreWorthARetry() {
         for (int status : new int[] {500, 503, 429}) {
-            assertThrows(IOException.class, () -> open.run(get(url("/" + status))), "" + status);
+            assertThrows(IOException.class, () -> open.run(get(url("/" + status)), log), "" + status);
         }
         for (int status : new int[] {400, 404, 302}) {
-            assertThrows(PermanentJobException.class, () -> open.run(get(url("/" + status))), "" + status);
+            assertThrows(PermanentJobException.class, () -> open.run(get(url("/" + status)), log), "" + status);
         }
-        assertThrows(PermanentJobException.class, () -> open.run(get(url("/big"))));
-        assertThrows(PermanentJobException.class, () -> open.run(job("{}")));
-        assertThrows(PermanentJobException.class, () -> open.run(get("file:///etc/passwd")));
+        assertThrows(PermanentJobException.class, () -> open.run(get(url("/big")), log));
+        assertThrows(PermanentJobException.class, () -> open.run(job("{}"), log));
+        assertThrows(PermanentJobException.class, () -> open.run(get("file:///etc/passwd"), log));
     }
 
     @Test
@@ -79,7 +91,7 @@ class HttpHandlerTest {
             "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "[fd00::1]", "[fe80::1]", "[::ffff:10.0.0.1]",
             "2130706433"}) {
             String message = assertThrows(PermanentJobException.class,
-                    () -> safe.run(get("http://" + host + "/")), host).getMessage();
+                    () -> safe.run(get("http://" + host + "/"), log), host).getMessage();
             assertTrue(message.contains("private address"), host + ": " + message);
         }
     }

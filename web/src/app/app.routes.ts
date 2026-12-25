@@ -26,6 +26,22 @@ export const routes: Routes = [
     canActivate: [loggedOut],
   },
   {
+    path: 'forgot',
+    title: 'Forgot password | Trackyard',
+    loadComponent: () => import('./pages/reset').then((m) => m.ResetPage),
+  },
+  {
+    path: 'reset',
+    title: 'New password | Trackyard',
+    loadComponent: () => import('./pages/reset').then((m) => m.ResetPage),
+  },
+  {
+    path: 'overview',
+    title: 'Overview | Trackyard',
+    loadComponent: () => import('./overview/overview').then((m) => m.OverviewPage),
+    canActivate: [loggedIn],
+  },
+  {
     path: 'jobs',
     title: 'Jobs | Trackyard',
     component: JobsPage,
@@ -49,7 +65,7 @@ export const routes: Routes = [
     title: 'Workflow | Trackyard',
     loadComponent: () => import('./pages/builder').then((m) => m.BuilderPage),
     canActivate: [loggedIn],
-    canDeactivate: [(page: { canLeave(): boolean }) => page.canLeave()],
+    canDeactivate: [(page: { canLeave(): boolean | Promise<boolean> }) => page.canLeave()],
   },
   {
     path: 'runs/:id',
@@ -57,5 +73,5 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/run').then((m) => m.RunPage),
     canActivate: [loggedIn],
   },
-  { path: '**', redirectTo: 'jobs' },
+  { path: '**', redirectTo: '' },
 ];

@@ -73,6 +73,8 @@ export interface StepRun {
   attempts: number;
   result: unknown;
   lastError: string | null;
+  /** The last line of its log, while it runs. */
+  now: string | null;
   dependsOn: string[];
   startedAt: string | null;
   finishedAt: string | null;
@@ -86,6 +88,30 @@ export interface WorkflowRun {
   createdAt: string;
   finishedAt: string | null;
   steps: StepRun[];
+}
+
+export interface LogLine {
+  id: number;
+  attempt: number;
+  at: string;
+  text: string;
+}
+
+export interface AlertSettings {
+  /** Separated by commas. */
+  emails: string;
+  /** Whether an address is saved. The server never sends it back. */
+  slack: boolean;
+  emailReady: boolean;
+}
+
+export interface Activity {
+  /** From old to new, without gaps. */
+  bars: { start: string; completed: number; failed: number }[];
+  completed: number;
+  failed: number;
+  /** Null when no job finished. */
+  typicalMillis: number | null;
 }
 
 export interface Explanation {
@@ -137,6 +163,13 @@ export class Api {
     );
   }
 
+  addExamples(): Promise<Workflow[]> {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return this.send(
+      this.http.post<Workflow[]>('/api/workflows/examples', null, { params: { zone } }),
+    );
+  }
+
   /** Deletes its runs as well. */
   deleteWorkflow(id: string): Promise<void> {
     return this.send(this.http.delete<void>(`/api/workflows/${id}`));
@@ -148,6 +181,20 @@ export class Api {
 
   startRun(workflowId: string): Promise<WorkflowRun> {
     return this.send(this.http.post<WorkflowRun>(`/api/workflows/${workflowId}/runs`, null));
+  }
+
+  getAlerts(): Promise<AlertSettings> {
+    return this.send(this.http.get<AlertSettings>('/api/team/alerts'));
+  }
+
+  /** Leave slackUrl out to keep the saved address, or send '' to remove it. */
+  saveAlerts(settings: { emails: string; slackUrl?: string }): Promise<AlertSettings> {
+    return this.send(this.http.put<AlertSettings>('/api/team/alerts', settings));
+  }
+
+  /** Returns the jobs that send the tests. */
+  testAlerts(): Promise<Job[]> {
+    return this.send(this.http.post<Job[]>('/api/team/alerts/test', null));
   }
 
   private send<T>(request: Observable<T>): Promise<T> {

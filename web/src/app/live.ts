@@ -9,6 +9,7 @@ import { Auth } from './auth';
 export class Live {
   readonly version = signal(0);
   readonly connected = signal(true);
+  private waiting?: ReturnType<typeof setTimeout>;
 
   constructor() {
     const auth = inject(Auth);
@@ -25,7 +26,11 @@ export class Live {
     const events = new EventSource('/api/events');
     const changed = () => {
       this.connected.set(true);
-      this.version.update((version) => version + 1);
+      // A busy team changes many times a second. Loading again that often would help nobody.
+      this.waiting ??= setTimeout(() => {
+        this.waiting = undefined;
+        this.version.update((version) => version + 1);
+      }, 250);
     };
     events.addEventListener('open', changed); // something may have changed while offline
     events.addEventListener('change', changed);

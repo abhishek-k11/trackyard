@@ -4,6 +4,10 @@ import { Observable, firstValueFrom } from 'rxjs';
 import { Auth } from '../auth';
 import { when } from '../format';
 import { errorMessage } from '../live';
+import { Toast } from '../ui/toast';
+import { Confirm } from '../ui/confirm';
+import { Icon } from '../ui/icon';
+import { AlertSettingsForm } from './alerts';
 
 interface Member {
   id: string;
@@ -27,8 +31,11 @@ interface Team {
 
 @Component({
   selector: 'app-team',
+  imports: [AlertSettingsForm, Icon],
   template: `
-    <h1 class="break-words">{{ auth.user()?.teamName }}</h1>
+    <div class="page-head">
+      <h1 class="break-words">{{ auth.user()?.teamName }}</h1>
+    </div>
     @if (!owner()) {
       <p class="text-soft mt-1">Only the owner can invite people and manage API keys.</p>
     }
@@ -38,54 +45,44 @@ interface Team {
 
     @if (team(); as current) {
       <section class="mt-6">
-        <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex min-h-10 flex-wrap items-center justify-between gap-3">
           <h2>Members</h2>
           @if (owner() && !auth.user()?.demo) {
-            <button type="button" class="button" (click)="invite()">Create invite link</button>
+            <button type="button" class="button" (click)="invite()">
+              <app-icon name="link" />Create invite link
+            </button>
           }
         </div>
         @if (inviteLink(); as link) {
-          <div class="border-route mt-3 border-l-4 bg-surface p-4">
+          <div class="note mt-3">
             <label>
               Send this link to one person
               <input class="field" readonly [value]="link" #linkBox (focus)="linkBox.select()" />
             </label>
             <p class="text-soft mt-2">It works once, for 7 days.</p>
             <button type="button" class="button mt-3" (click)="copy(link)">
-              {{ copied() === link ? 'Copied' : 'Copy link' }}
+              <app-icon [name]="copied() === link ? 'check' : 'copy'" />{{
+                copied() === link ? 'Copied' : 'Copy link'
+              }}
             </button>
           </div>
         }
-        <ul class="border-rule mt-3 rounded-lg border bg-surface">
+        <ul class="panel mt-3">
           @for (member of current.members; track member.id) {
             <li
               class="border-rule flex min-h-14 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 last:border-0"
             >
-              <strong class="pt-0.5 break-all">{{
-                auth.user()?.demo ? 'You' : member.email
-              }}</strong>
-              <span class="text-soft pt-0.5">{{ member.owner ? 'Owner' : 'Member' }}</span>
+              <strong class="break-all">{{ auth.user()?.demo ? 'You' : member.email }}</strong>
+              <span class="text-soft">{{ member.owner ? 'Owner' : 'Member' }}</span>
               @if (owner() && !member.owner) {
-                @if (confirming() === member.id) {
-                  <span class="ml-auto flex flex-wrap items-center gap-2">
-                    <span class="pt-0.5">Their account will be deleted.</span>
-                    <button type="button" class="button" (click)="confirming.set(undefined)">
-                      Keep
-                    </button>
-                    <button type="button" class="button primary" (click)="removeMember(member)">
-                      Remove member
-                    </button>
-                  </span>
-                } @else {
-                  <button
-                    type="button"
-                    class="link ml-auto"
-                    [attr.aria-label]="'Remove ' + member.email"
-                    (click)="confirming.set(member.id)"
-                  >
-                    Remove
-                  </button>
-                }
+                <button
+                  type="button"
+                  class="button danger small ml-auto"
+                  [attr.aria-label]="'Remove ' + member.email"
+                  (click)="removeMember(member)"
+                >
+                  <app-icon name="trash" />Remove
+                </button>
               }
             </li>
           }
@@ -96,21 +93,23 @@ interface Team {
         <h2>API keys</h2>
         <p class="text-soft mt-1 max-w-prose">
           Other apps use a key to add jobs for this team. They send it in the header
-          <code class="text-sm">Authorization: Bearer your-key</code>.
+          <code class="text-sm whitespace-nowrap">Authorization: Bearer your-key</code>.
         </p>
         @if (newKey(); as secret) {
-          <div class="border-route mt-3 border-l-4 bg-surface p-4">
+          <div class="note mt-3">
             <label>
               Copy your new key now. It won't be shown again.
               <input class="field" readonly [value]="secret" #keyBox (focus)="keyBox.select()" />
             </label>
             <button type="button" class="button mt-3" (click)="copy(secret)">
-              {{ copied() === secret ? 'Copied' : 'Copy key' }}
+              <app-icon [name]="copied() === secret ? 'check' : 'copy'" />{{
+                copied() === secret ? 'Copied' : 'Copy key'
+              }}
             </button>
           </div>
         }
         @if (owner()) {
-          <form class="mt-3 flex flex-wrap items-end gap-3" (submit)="createKey($event, keyName)">
+          <form class="mt-4 flex flex-wrap items-end gap-3" (submit)="createKey($event, keyName)">
             <label class="min-w-60 flex-1 sm:max-w-sm">
               Key name
               <input
@@ -121,40 +120,28 @@ interface Team {
                 placeholder="Website backend"
               />
             </label>
-            <button class="button">Create key</button>
+            <button class="button"><app-icon name="key" />Create key</button>
           </form>
         }
-        <ul class="border-rule mt-3 rounded-lg border bg-surface">
+        <ul class="panel mt-4">
           @for (key of current.apiKeys; track key.id) {
             <li
               class="border-rule flex min-h-14 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 last:border-0"
             >
-              <strong class="pt-0.5 break-words">{{ key.name }}</strong>
+              <strong class="break-words">{{ key.name }}</strong>
               <code class="text-sm">{{ key.hint }}…</code>
-              <span class="text-soft pt-0.5">{{
+              <span class="text-soft">{{
                 key.lastUsedAt ? 'Last used ' + when(key.lastUsedAt) : 'Not used yet'
               }}</span>
               @if (owner()) {
-                @if (confirming() === key.id) {
-                  <span class="ml-auto flex flex-wrap items-center gap-2">
-                    <span class="pt-0.5">Apps using it will stop working.</span>
-                    <button type="button" class="button" (click)="confirming.set(undefined)">
-                      Keep
-                    </button>
-                    <button type="button" class="button primary" (click)="deleteKey(key)">
-                      Delete key
-                    </button>
-                  </span>
-                } @else {
-                  <button
-                    type="button"
-                    class="link ml-auto"
-                    [attr.aria-label]="'Delete ' + key.name"
-                    (click)="confirming.set(key.id)"
-                  >
-                    Delete
-                  </button>
-                }
+                <button
+                  type="button"
+                  class="button danger small ml-auto"
+                  [attr.aria-label]="'Delete ' + key.name"
+                  (click)="deleteKey(key)"
+                >
+                  <app-icon name="trash" />Delete
+                </button>
               }
             </li>
           } @empty {
@@ -162,6 +149,10 @@ interface Team {
           }
         </ul>
       </section>
+
+      @if (owner() && !auth.user()?.demo) {
+        <app-alert-settings class="mt-8" />
+      }
 
       @if (!auth.user()?.demo) {
         <section class="mt-8">
@@ -212,13 +203,16 @@ interface Team {
         </section>
       }
     } @else if (!problem()) {
-      <p class="text-soft mt-6">Loading team…</p>
+      <div class="skeleton mt-6 h-64" role="status" aria-label="Loading team"></div>
     }
   `,
 })
 export class TeamPage {
   protected readonly auth = inject(Auth);
   private readonly http = inject(HttpClient);
+
+  private readonly toast = inject(Toast);
+  private readonly confirm = inject(Confirm);
 
   protected readonly when = when;
   protected readonly owner = () => this.auth.user()?.owner ?? false;
@@ -227,8 +221,6 @@ export class TeamPage {
   protected readonly inviteLink = signal<string | undefined>(undefined);
   protected readonly newKey = signal<string | undefined>(undefined);
   protected readonly copied = signal<string | undefined>(undefined);
-  /** The member or key that is about to be removed. */
-  protected readonly confirming = signal<string | undefined>(undefined);
 
   protected readonly passwordProblem = signal<string | undefined>(undefined);
   protected readonly passwordChanged = signal(false);
@@ -258,12 +250,28 @@ export class TeamPage {
     });
   }
 
-  protected removeMember(member: Member): Promise<void> {
-    return this.attempt(() => this.send(this.http.delete(`/api/team/members/${member.id}`)));
+  protected async removeMember(member: Member): Promise<void> {
+    const sure = await this.confirm.ask({
+      title: `Remove ${member.email}?`,
+      text: 'Their account will be deleted. What they made stays with the team.',
+      action: 'Remove member',
+    });
+    if (!sure) {
+      return;
+    }
+    await this.attempt(() => this.send(this.http.delete(`/api/team/members/${member.id}`)));
   }
 
-  protected deleteKey(key: ApiKey): Promise<void> {
-    return this.attempt(async () => {
+  protected async deleteKey(key: ApiKey): Promise<void> {
+    const sure = await this.confirm.ask({
+      title: `Delete the key ${key.name}?`,
+      text: 'Apps that use it will stop working.',
+      action: 'Delete key',
+    });
+    if (!sure) {
+      return;
+    }
+    await this.attempt(async () => {
       await this.send(this.http.delete(`/api/team/keys/${key.id}`));
       this.newKey.set(undefined);
     });
@@ -304,7 +312,6 @@ export class TeamPage {
     this.problem.set(undefined);
     try {
       await action();
-      this.confirming.set(undefined);
       this.team.set(await this.send(this.http.get<Team>('/api/team')));
     } catch (error) {
       this.problem.set(errorMessage(error));

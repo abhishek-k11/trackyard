@@ -98,6 +98,39 @@ public class Accounts {
         return true;
     }
 
+    /** Returns the secret for a link that lets this person choose a new password, or empty if nobody has this email. */
+    public Optional<String> startReset(String email) {
+        jdbc.update("DELETE FROM password_resets WHERE expires_at < now()");
+        String token = Secrets.create();
+        int added = jdbc.update("""
+                INSERT INTO password_resets (token_hash, user_id, expires_at)
+                SELECT ?, u.id, now() + interval '1 hour'
+                FROM users u JOIN teams t ON t.id = u.team_id
+                WHERE u.email = ? AND NOT t.is_demo
+                """, Secrets.hash(token), clean(email).toLowerCase(Locale.ROOT));
+        return added == 1 ? Optional.of(token) : Optional.empty();
+    }
+
+    /**
+     * Sets a new password with the secret from an email. This also logs the
+     * person out everywhere and ends their other reset links.
+     *
+     * @throws IllegalArgumentException if the link or the password isn't good
+     */
+    public void finishReset(String token, String next) {
+        checkNewPassword(next);
+        String hash = passwords.encode(next);
+        transaction.executeWithoutResult(status -> {
+            List<UUID> users = jdbc.queryForList(
+                    "DELETE FROM password_resets WHERE token_hash = ? AND expires_at > now() RETURNING user_id",
+                    UUID.class, Secrets.hash(clean(token)));
+            require(!users.isEmpty(), "This link has expired or was already used. Ask for a new one.");
+            jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?", hash, users.getFirst());
+            jdbc.update("DELETE FROM sessions WHERE user_id = ?", users.getFirst());
+            jdbc.update("DELETE FROM password_resets WHERE user_id = ?", users.getFirst());
+        });
+    }
+
     /** Makes a demo team with one person, who can't log in again later. */
     public Guest createGuest() {
         return transaction.execute(status -> {

@@ -23,6 +23,12 @@ services:
     environment:
       <<: &app
         DB_URL: jdbc:postgresql://db:5432/trackyard
+        # Optional, for sending emails. Put these in a file named .env (see the README)
+        TRACKYARD_EMAIL_HOST: ${TRACKYARD_EMAIL_HOST:-}
+        TRACKYARD_EMAIL_PORT: ${TRACKYARD_EMAIL_PORT:-587}
+        TRACKYARD_EMAIL_USER: ${TRACKYARD_EMAIL_USER:-}
+        TRACKYARD_EMAIL_PASSWORD: ${TRACKYARD_EMAIL_PASSWORD:-}
+        TRACKYARD_EMAIL_FROM: ${TRACKYARD_EMAIL_FROM:-}
       TRACKYARD_WORKER_ENABLED: "false"
       # Optional, for AI help with failed jobs. Put the key in a file named .env
       TRACKYARD_AI_KEY: ${TRACKYARD_AI_KEY:-}

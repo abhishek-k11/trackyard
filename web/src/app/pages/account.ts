@@ -4,13 +4,14 @@ import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Auth, AuthOptions } from '../auth';
 import { errorMessage } from '../live';
+import { Icon } from '../ui/icon';
 
 /** Logging in and signing up. */
 @Component({
   selector: 'app-account',
-  imports: [RouterLink],
+  imports: [Icon, RouterLink],
   template: `
-    <div class="mx-auto max-w-md pt-4 sm:pt-12">
+    <div class="mx-auto max-w-md pt-4 sm:pt-10">
       <h1>{{ heading() }}</h1>
       @if (isSignUp()) {
         <p class="mt-2">Already have an account? <a class="link" routerLink="/login">Log in</a></p>
@@ -18,23 +19,20 @@ import { errorMessage } from '../live';
         <p class="mt-2">New here? <a class="link" routerLink="/signup">Create an account</a></p>
       }
       @if (options()?.demo && !invite()) {
-        <section class="border-route mt-5 border-l-4 bg-surface p-5">
+        <section class="note mt-6 p-5!">
           <h2>Just looking?</h2>
           <p class="mt-1">
             Get your own demo with a workflow that is already running. No account needed.
           </p>
           <button type="button" class="button primary mt-4" [disabled]="busy()" (click)="tryDemo()">
-            Try the demo
+            <app-icon [name]="busy() ? 'spinner' : 'play'" />Try the demo
           </button>
         </section>
       }
       @if (problem(); as text) {
         <p role="alert" class="problem mt-4">{{ text }}</p>
       }
-      <form
-        class="border-rule mt-5 grid gap-4 rounded-lg border bg-surface p-5"
-        (submit)="send($event, email.value, password.value)"
-      >
+      <form class="panel mt-5 grid gap-4 p-5" (submit)="send($event, email.value, password.value)">
         <label>
           Email
           <input
@@ -68,10 +66,13 @@ import { errorMessage } from '../live';
             <input class="field" name="team" autocomplete="organization" required maxlength="100" />
           </label>
         }
-        <div>
+        <div class="flex flex-wrap items-center gap-2">
           <button class="button primary" [disabled]="busy()">
             {{ isSignUp() ? 'Create account' : 'Log in' }}
           </button>
+          @if (!isSignUp() && options()?.reset) {
+            <a class="button ghost" routerLink="/forgot">Forgot your password?</a>
+          }
         </div>
       </form>
     </div>
@@ -148,7 +149,7 @@ export class AccountPage {
       // Only addresses inside this app, never another website
       const next = this.next();
       await this.router.navigateByUrl(
-        next?.startsWith('/') && !next.startsWith('//') ? next : '/jobs',
+        next?.startsWith('/') && !next.startsWith('//') ? next : '/overview',
       );
     } catch (error) {
       this.problem.set(errorMessage(error));

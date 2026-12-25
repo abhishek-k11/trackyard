@@ -1,7 +1,9 @@
 package dev.trackyard.api;
 
 import dev.trackyard.account.Caller;
+import dev.trackyard.handlers.EmailHandler;
 import dev.trackyard.handlers.HttpHandler;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -28,9 +30,9 @@ public class DemoLimits {
         check(caller, "workflows", 1, MAX_WORKFLOWS);
     }
 
-    /** Visitors could misuse the server to send requests to others. */
+    /** Visitors could misuse the server to send requests or emails to others. */
     boolean allows(Caller caller, String jobType) {
-        return !caller.demo() || !jobType.equals(HttpHandler.TYPE);
+        return !caller.demo() || !Set.of(HttpHandler.TYPE, EmailHandler.TYPE).contains(jobType);
     }
 
     void checkType(Caller caller, String jobType) {

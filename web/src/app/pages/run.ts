@@ -5,43 +5,54 @@ import { duration, when } from '../format';
 import { Graph, GraphStep } from '../graph/graph';
 import { Edge, layout } from '../graph/layout';
 import { errorMessage, liveData } from '../live';
-import { StatusBadge } from '../status-badge';
+import { StatusBadge } from '../ui/status-badge';
+import { Toast } from '../ui/toast';
 import { RunSteps } from './run-steps';
+import { Icon } from '../ui/icon';
 
 @Component({
   selector: 'app-run',
-  imports: [Graph, RunSteps, StatusBadge, RouterLink],
+  imports: [Graph, Icon, RouterLink, RunSteps, StatusBadge],
   template: `
     @if (problem() ?? run.error(); as text) {
       <p role="alert" class="problem mb-4">{{ text }}</p>
     }
     @if (run.value(); as current) {
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
-        <h1 class="break-words">{{ workflow()?.name ?? 'Run' }}</h1>
-        <app-status [status]="current.status" class="text-lg" />
-        <div class="ml-auto flex flex-wrap gap-2">
-          <a class="button" [routerLink]="['/workflows', current.workflowId]">Edit workflow</a>
+      <div class="page-head">
+        <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+          <h1 class="min-w-0 break-words">{{ workflow()?.name ?? 'Run' }}</h1>
+          <app-status [status]="current.status" />
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <a class="button" [routerLink]="['/workflows', current.workflowId]"
+            ><app-icon name="edit" />Edit workflow</a
+          >
           @if (current.status === 'RUNNING') {
-            <button type="button" class="button" (click)="cancel(current)">Cancel run</button>
+            <button type="button" class="button danger" (click)="cancel(current)">
+              <app-icon name="stop" />Cancel run
+            </button>
           }
-          <button type="button" class="button primary" (click)="again(current)">Run again</button>
+          <button type="button" class="button primary" (click)="again(current)">
+            <app-icon name="play" />Run again
+          </button>
         </div>
       </div>
-      <p class="text-soft mt-1">
+      <p class="text-soft mt-1.5">
         {{ timing(current) }}
       </p>
 
       <app-graph class="mt-5 h-96" [steps]="graph().steps" [edges]="graph().edges" />
 
-      <h2 class="mt-6 mb-2">Steps</h2>
+      <h2 class="mt-7 mb-3">Steps</h2>
       <app-run-steps [run]="current" (retry)="retry($event)" />
     } @else if (!run.error()) {
-      <p class="text-soft">Loading run…</p>
+      <div class="skeleton h-96" role="status" aria-label="Loading run"></div>
     }
   `,
 })
 export class RunPage {
   private readonly api = inject(Api);
+  private readonly toast = inject(Toast);
   private readonly router = inject(Router);
 
   /** From the address. */
@@ -82,11 +93,17 @@ export class RunPage {
   }
 
   protected retry(step: StepRun): Promise<void> {
-    return this.attempt(() => this.api.retryJob(step.jobId));
+    return this.attempt(async () => {
+      await this.api.retryJob(step.jobId);
+      this.toast.show('The step runs again');
+    });
   }
 
   protected cancel(run: WorkflowRun): Promise<void> {
-    return this.attempt(() => this.api.cancelRun(run.id));
+    return this.attempt(async () => {
+      await this.api.cancelRun(run.id);
+      this.toast.show('Run cancelled');
+    });
   }
 
   protected again(run: WorkflowRun): Promise<void> {

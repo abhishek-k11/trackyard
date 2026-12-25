@@ -19,6 +19,8 @@ services:
       TRACKYARD_ACCOUNTS_SIGNUP: "false"
       # Caddy passes on the visitor's address and that the connection is secure
       SERVER_FORWARD_HEADERS_STRATEGY: native
+      # For links in emails
+      TRACKYARD_EMAIL_APP_URL: https://${DOMAIN:?run install.sh first}
 
   worker:
     restart: unless-stopped
