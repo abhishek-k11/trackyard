@@ -4,3 +4,4 @@ target/
 *.iml
 .env
 loadtest/results/k6-*.txt
+deploy/.env

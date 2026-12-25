@@ -1,0 +1,5 @@
+# Switches on the "Try the demo" button on your own computer
+services:
+  api:
+    environment:
+      TRACKYARD_ACCOUNTS_DEMO: "true"

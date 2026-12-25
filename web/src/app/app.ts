@@ -31,12 +31,17 @@ import { Live } from './live';
             @if (!live.connected()) {
               <p role="status" class="text-soft">Not connected. Trying again…</p>
             }
-            <span class="text-soft hidden sm:inline">{{ user.email }}</span>
+            <span class="text-soft hidden sm:inline">{{ user.demo ? 'Demo' : user.email }}</span>
             <button type="button" class="link" (click)="auth.logOut()">Log out</button>
           </div>
         }
       </div>
     </header>
+    @if (auth.user()?.demo) {
+      <p class="border-rule border-b bg-white px-4 py-2 text-center">
+        This demo is yours alone. Change anything you like, it is deleted after a day.
+      </p>
+    }
     <main class="mx-auto max-w-7xl px-4 py-6"><router-outlet /></main>
   `,
 })

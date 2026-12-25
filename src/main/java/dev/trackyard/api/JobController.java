@@ -36,10 +36,12 @@ public class JobController {
 
     private final JobRepository jobs;
     private final JobHandlers handlers;
+    private final DemoLimits demoLimits;
 
-    public JobController(JobRepository jobs, JobHandlers handlers) {
+    public JobController(JobRepository jobs, JobHandlers handlers, DemoLimits demoLimits) {
         this.jobs = jobs;
         this.handlers = handlers;
+        this.demoLimits = demoLimits;
     }
 
     /** Only {@code type} is required. */
@@ -60,6 +62,7 @@ public class JobController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Unknown job type. Available types: " + handlers.types());
         }
+        demoLimits.checkJobs(caller, 1);
         boolean noPayload = request.payload() == null || request.payload().isNull();
         JobRepository.AddResult result = jobs.add(caller.teamId(), new NewJob(
                 request.type(),

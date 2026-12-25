@@ -1,6 +1,6 @@
 name: trackyard
 
-# Ports are open only to this computer (127.0.0.1). Add HTTPS before opening them up.
+# Ports are open only to this computer (127.0.0.1). deploy/compose.yml puts it online, with HTTPS.
 services:
   db:
     image: postgres:19

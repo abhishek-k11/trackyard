@@ -32,10 +32,12 @@ public class WorkflowController {
 
     private final WorkflowRepository workflows;
     private final JobHandlers handlers;
+    private final DemoLimits demoLimits;
 
-    public WorkflowController(WorkflowRepository workflows, JobHandlers handlers) {
+    public WorkflowController(WorkflowRepository workflows, JobHandlers handlers, DemoLimits demoLimits) {
         this.workflows = workflows;
         this.handlers = handlers;
+        this.demoLimits = demoLimits;
     }
 
     public record WorkflowRequest(@NotBlank @Size(max = 200) String name, @NotNull List<Step> steps) {
@@ -45,6 +47,7 @@ public class WorkflowController {
     @ResponseStatus(HttpStatus.CREATED)
     public Workflow create(@AuthenticationPrincipal Caller caller, @Valid @RequestBody WorkflowRequest request) {
         checkSteps(request);
+        demoLimits.checkWorkflows(caller);
         return workflows.create(caller.teamId(), request.name(), request.steps()).orElseThrow(WorkflowController::nameTaken);
     }
 
@@ -76,7 +79,9 @@ public class WorkflowController {
     @PostMapping("/workflows/{id}/runs")
     @ResponseStatus(HttpStatus.CREATED)
     public WorkflowRun start(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
-        return getRun(caller, workflows.start(caller.teamId(), get(caller, id)));
+        Workflow workflow = get(caller, id);
+        demoLimits.checkJobs(caller, workflow.steps().size());
+        return getRun(caller, workflows.start(caller.teamId(), workflow));
     }
 
     @GetMapping("/workflows/{id}/runs")

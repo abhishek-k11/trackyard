@@ -1,10 +1,12 @@
 package dev.trackyard.api;
 
+import dev.trackyard.account.AccountProperties;
 import dev.trackyard.account.Accounts;
 import dev.trackyard.account.Accounts.Profile;
+import dev.trackyard.account.AttemptLimiter;
 import dev.trackyard.account.Caller;
-import dev.trackyard.account.LoginLimiter;
 import dev.trackyard.account.Teams;
+import dev.trackyard.demo.DemoTeams;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import java.util.UUID;
@@ -30,12 +32,17 @@ public class AuthController {
 
     private final Accounts accounts;
     private final Teams teams;
-    private final LoginLimiter limiter;
+    private final DemoTeams demos;
+    private final AccountProperties settings;
+    /** Slows down password guessing. */
+    private final AttemptLimiter wrongPasswords = new AttemptLimiter(10, Duration.ofMinutes(15));
+    private final AttemptLimiter newDemos = new AttemptLimiter(10, Duration.ofHours(1));
 
-    public AuthController(Accounts accounts, Teams teams, LoginLimiter limiter) {
+    public AuthController(Accounts accounts, Teams teams, DemoTeams demos, AccountProperties settings) {
         this.accounts = accounts;
         this.teams = teams;
-        this.limiter = limiter;
+        this.demos = demos;
+        this.settings = settings;
     }
 
     /** With an {@code invite}, the team name is not used. */
@@ -46,6 +53,18 @@ public class AuthController {
     }
 
     public record Invite(String teamName) {
+    }
+
+    /** What the login page should offer. */
+    public record Options(boolean signup, boolean demo) {
+    }
+
+    public record DemoStarted(Profile profile, UUID runId) {
+    }
+
+    @GetMapping("/options")
+    public Options options() {
+        return new Options(settings.signup(), settings.demo());
     }
 
     /**
@@ -63,9 +82,12 @@ public class AuthController {
 
     @PostMapping("/signup")
     public ResponseEntity<Profile> signUp(@RequestBody SignUpRequest body, HttpServletRequest request) {
+        if (!settings.signup() && body.invite() == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You need an invite link to join");
+        }
         try {
             UUID userId = accounts.signUp(body.email(), body.password(), body.teamName(), body.invite());
-            return loggedIn(HttpStatus.CREATED, userId, request);
+            return loggedIn(HttpStatus.CREATED, userId, request).body(accounts.profile(userId));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         } catch (DuplicateKeyException e) {
@@ -75,17 +97,35 @@ public class AuthController {
 
     @PostMapping("/login")
     public ResponseEntity<Profile> logIn(@RequestBody LoginRequest body, HttpServletRequest request) {
+        // With the address, so nobody can lock out someone else
         String who = body.email() + " " + request.getRemoteAddr();
-        if (limiter.isBlocked(who)) {
+        if (wrongPasswords.isBlocked(who)) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Too many wrong passwords. Try again in 15 minutes.");
         }
         UUID userId = accounts.checkPassword(body.email(), body.password()).orElseThrow(() -> {
-            limiter.failed(who);
+            wrongPasswords.count(who);
             return new ResponseStatusException(HttpStatus.UNAUTHORIZED, "The email or password is wrong");
         });
-        limiter.succeeded(who);
-        return loggedIn(HttpStatus.OK, userId, request);
+        wrongPasswords.reset(who);
+        return loggedIn(HttpStatus.OK, userId, request).body(accounts.profile(userId));
+    }
+
+    /** Lets a visitor in without an account, in a new team with examples. */
+    @PostMapping("/demo")
+    public ResponseEntity<DemoStarted> startDemo(HttpServletRequest request) {
+        if (!settings.demo()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "There is no demo here");
+        }
+        String who = request.getRemoteAddr();
+        if (newDemos.isBlocked(who)) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many demos were started from your network. Try again in an hour.");
+        }
+        newDemos.count(who);
+        DemoTeams.Demo demo = demos.create();
+        return loggedIn(HttpStatus.CREATED, demo.userId(), request)
+                .body(new DemoStarted(accounts.profile(demo.userId()), demo.runId()));
     }
 
     @PostMapping("/logout")
@@ -106,11 +146,10 @@ public class AuthController {
                 HttpStatus.NOT_FOUND, "This invite link has expired or was already used. Ask for a new one."));
     }
 
-    private ResponseEntity<Profile> loggedIn(HttpStatus status, UUID userId, HttpServletRequest request) {
+    private ResponseEntity.BodyBuilder loggedIn(HttpStatus status, UUID userId, HttpServletRequest request) {
         String token = accounts.startSession(userId);
         return ResponseEntity.status(status)
-                .header(HttpHeaders.SET_COOKIE, sessionCookie(token, Accounts.SESSION_LENGTH, request))
-                .body(accounts.profile(userId));
+                .header(HttpHeaders.SET_COOKIE, sessionCookie(token, Accounts.SESSION_LENGTH, request));
     }
 
     /** HttpOnly hides the cookie from JavaScript, and Lax stops other websites from using it in forms. */

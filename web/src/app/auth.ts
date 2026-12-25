@@ -7,6 +7,14 @@ export interface Profile {
   email: string;
   teamName: string;
   owner: boolean;
+  /** A visitor of the online demo. The team is deleted after a day. */
+  demo: boolean;
+}
+
+/** What the server lets new people do. */
+export interface AuthOptions {
+  signup: boolean;
+  demo: boolean;
 }
 
 /** Knows who is logged in. The session itself is in a cookie that JavaScript can't read. */
@@ -41,6 +49,19 @@ export class Auth {
     return this.enter('/api/auth/signup', { email, password, ...team });
   }
 
+  options(): Promise<AuthOptions> {
+    return firstValueFrom(this.http.get<AuthOptions>('/api/auth/options'));
+  }
+
+  /** Enters the demo and returns the id of an example run that has just started. */
+  async startDemo(): Promise<string> {
+    const { profile, runId } = await firstValueFrom(
+      this.http.post<{ profile: Profile; runId: string }>('/api/auth/demo', null),
+    );
+    this.enterAs(profile);
+    return runId;
+  }
+
   /** Opens the login page fresh, so nothing of this account stays in memory. */
   async logOut(): Promise<void> {
     await firstValueFrom(this.http.post('/api/auth/logout', null));
@@ -48,7 +69,10 @@ export class Auth {
   }
 
   private async enter(url: string, body: object): Promise<void> {
-    const user = await firstValueFrom(this.http.post<Profile>(url, body));
+    this.enterAs(await firstValueFrom(this.http.post<Profile>(url, body)));
+  }
+
+  private enterAs(user: Profile): void {
     this.asked = Promise.resolve(user);
     this.user.set(user);
   }

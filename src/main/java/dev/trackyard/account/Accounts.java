@@ -38,7 +38,10 @@ public class Accounts {
     }
 
     /** What the dashboard shows about the person who is logged in. */
-    public record Profile(String email, String teamName, boolean owner) {
+    public record Profile(String email, String teamName, boolean owner, boolean demo) {
+    }
+
+    public record Guest(UUID userId, UUID teamId) {
     }
 
     /**
@@ -67,6 +70,19 @@ public class Accounts {
                     INSERT INTO users (team_id, email, password_hash, is_owner) VALUES (?, ?, ?, ?)
                     RETURNING id
                     """, UUID.class, teamId, address, hash, invite == null);
+        });
+    }
+
+    /** Makes a demo team with one person, who can't log in again later. */
+    public Guest createGuest() {
+        return transaction.execute(status -> {
+            UUID teamId = jdbc.queryForObject(
+                    "INSERT INTO teams (name, is_demo) VALUES ('Demo team', true) RETURNING id", UUID.class);
+            UUID userId = jdbc.queryForObject("""
+                    INSERT INTO users (team_id, email, password_hash, is_owner) VALUES (?, ?, ?, true)
+                    RETURNING id
+                    """, UUID.class, teamId, "guest-" + teamId + "@demo.invalid", unusedHash);
+            return new Guest(userId, teamId);
         });
     }
 
@@ -119,16 +135,20 @@ public class Accounts {
 
     public Optional<Caller> findBySession(String token) {
         return jdbc.query("""
-                SELECT u.id, u.team_id, u.is_owner
-                FROM sessions s JOIN users u ON u.id = s.user_id
+                SELECT u.id, u.team_id, u.is_owner, t.is_demo
+                FROM sessions s JOIN users u ON u.id = s.user_id JOIN teams t ON t.id = u.team_id
                 WHERE s.token_hash = ? AND s.expires_at > now()
                 """, Accounts::toCaller, Secrets.hash(token)).stream().findFirst();
     }
 
     public Optional<Caller> findByApiKey(String key) {
         String hash = Secrets.hash(key);
-        Optional<Caller> caller = jdbc.query("SELECT team_id FROM api_keys WHERE key_hash = ?",
-                (rs, row) -> new Caller(rs.getObject("team_id", UUID.class), null, false), hash)
+        Optional<Caller> caller = jdbc.query("""
+                SELECT k.team_id, t.is_demo
+                FROM api_keys k JOIN teams t ON t.id = k.team_id
+                WHERE k.key_hash = ?
+                """, (rs, row) -> new Caller(rs.getObject("team_id", UUID.class), null, false, rs.getBoolean("is_demo")),
+                hash)
                 .stream().findFirst();
         if (caller.isPresent()) {
             // At most once a minute, so a busy app doesn't cause a write per request
@@ -142,16 +162,17 @@ public class Accounts {
 
     public Profile profile(UUID userId) {
         return jdbc.queryForObject("""
-                SELECT u.email, t.name, u.is_owner
+                SELECT u.email, t.name, u.is_owner, t.is_demo
                 FROM users u JOIN teams t ON t.id = u.team_id
                 WHERE u.id = ?
-                """, (rs, row) -> new Profile(rs.getString("email"), rs.getString("name"), rs.getBoolean("is_owner")),
+                """, (rs, row) -> new Profile(rs.getString("email"), rs.getString("name"),
+                rs.getBoolean("is_owner"), rs.getBoolean("is_demo")),
                 userId);
     }
 
     private static Caller toCaller(ResultSet rs, int row) throws SQLException {
         return new Caller(rs.getObject("team_id", UUID.class), rs.getObject("id", UUID.class),
-                rs.getBoolean("is_owner"));
+                rs.getBoolean("is_owner"), rs.getBoolean("is_demo"));
     }
 
     private static String clean(String text) {

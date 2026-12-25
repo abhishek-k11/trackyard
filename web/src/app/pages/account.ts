@@ -2,7 +2,7 @@ import { Component, computed, effect, inject, input, signal } from '@angular/cor
 import { HttpClient } from '@angular/common/http';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { Auth } from '../auth';
+import { Auth, AuthOptions } from '../auth';
 import { errorMessage } from '../live';
 
 /** Logging in and signing up. */
@@ -12,10 +12,21 @@ import { errorMessage } from '../live';
   template: `
     <div class="mx-auto max-w-md pt-4 sm:pt-12">
       <h1>{{ heading() }}</h1>
-      @if (!isSignUp()) {
-        <p class="mt-2">New here? <a class="link" routerLink="/signup">Create an account</a></p>
-      } @else {
+      @if (isSignUp()) {
         <p class="mt-2">Already have an account? <a class="link" routerLink="/login">Log in</a></p>
+      } @else if (options()?.signup) {
+        <p class="mt-2">New here? <a class="link" routerLink="/signup">Create an account</a></p>
+      }
+      @if (options()?.demo && !invite()) {
+        <section class="border-route mt-5 border-l-4 bg-white p-5">
+          <h2>Just looking?</h2>
+          <p class="mt-1">
+            Get your own demo with a workflow that is already running. No account needed.
+          </p>
+          <button type="button" class="button primary mt-4" [disabled]="busy()" (click)="tryDemo()">
+            Try the demo
+          </button>
+        </section>
       }
       @if (problem(); as text) {
         <p role="alert" class="problem mt-4">{{ text }}</p>
@@ -81,6 +92,7 @@ export class AccountPage {
   protected readonly invitedTo = signal<string | undefined>(undefined);
   protected readonly problem = signal<string | undefined>(undefined);
   protected readonly busy = signal(false);
+  protected readonly options = signal<AuthOptions | undefined>(undefined);
   protected readonly heading = computed(() => {
     if (!this.isSignUp()) {
       return 'Log in to Trackyard';
@@ -89,12 +101,29 @@ export class AccountPage {
   });
 
   constructor() {
+    // Without an answer the page still works, it only offers less
+    this.auth.options().then(
+      (options) => this.options.set(options),
+      () => {},
+    );
     effect(() => {
       const invite = this.invite();
       if (invite) {
         void this.showTeam(invite);
       }
     });
+  }
+
+  protected async tryDemo(): Promise<void> {
+    this.problem.set(undefined);
+    this.busy.set(true);
+    try {
+      await this.router.navigate(['/runs', await this.auth.startDemo()]);
+    } catch (error) {
+      this.problem.set(errorMessage(error));
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   private async showTeam(invite: string): Promise<void> {

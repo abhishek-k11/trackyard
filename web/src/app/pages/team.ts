@@ -40,7 +40,7 @@ interface Team {
       <section class="mt-6">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h2>Members</h2>
-          @if (owner()) {
+          @if (owner() && !auth.user()?.demo) {
             <button type="button" class="button" (click)="invite()">Create invite link</button>
           }
         </div>
@@ -61,7 +61,9 @@ interface Team {
             <li
               class="border-rule flex min-h-14 flex-wrap items-center gap-x-6 gap-y-1 border-b px-4 py-2 last:border-0"
             >
-              <strong class="pt-0.5 break-all">{{ member.email }}</strong>
+              <strong class="pt-0.5 break-all">{{
+                auth.user()?.demo ? 'You' : member.email
+              }}</strong>
               <span class="text-soft pt-0.5">{{ member.owner ? 'Owner' : 'Member' }}</span>
               @if (owner() && !member.owner) {
                 @if (confirming() === member.id) {

@@ -1,0 +1,53 @@
+# Changes for a server on the internet, on top of ../docker-compose.yml.
+# install.sh starts it. Only ports 80 and 443 are open to the outside.
+name: trackyard
+
+services:
+  db:
+    restart: unless-stopped
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run install.sh first}
+
+  api:
+    restart: unless-stopped
+    ports: !reset []
+    environment: &app
+      DB_PASSWORD: ${DB_PASSWORD:?run install.sh first}
+      # Visitors use the demo, and nobody can make a lasting account
+      TRACKYARD_ACCOUNTS_DEMO: "true"
+      TRACKYARD_ACCOUNTS_SIGNUP: "false"
+      # Caddy passes on the visitor's address and that the connection is secure
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+
+  worker:
+    restart: unless-stopped
+    environment:
+      <<: *app
+      # A visitor's endless job must not block a slot for long
+      TRACKYARD_WORKER_JOB_TIMEOUT: 1m
+
+  # Gets and renews the HTTPS certificate by itself
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?run install.sh first}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on:
+      - api
+
+  prometheus:
+    restart: unless-stopped
+
+  grafana:
+    restart: unless-stopped
+
+volumes:
+  caddy:

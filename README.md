@@ -92,6 +92,7 @@ Every request needs a login or an API key, and only reaches the data of its own 
 | `GET /api/runs/{id}` | Shows a run with every step |
 | `GET /api/job-types` | Lists the job types you can use |
 | `GET /api/events` | Sends a `change` event whenever one of the team's jobs changes (Server-Sent Events) |
+| `GET /api/auth/options`, `POST /api/auth/demo` | Says if demos are on, and starts one (no login needed) |
 | `GET /api/team` | Lists members and API keys |
 | `POST /api/team/keys`, `DELETE /api/team/keys/{id}` | Creates and deletes API keys (owner only) |
 | `POST /api/team/invites`, `DELETE /api/team/members/{id}` | Invites and removes people (owner only) |
@@ -219,11 +220,31 @@ docker compose up -d
 
 Metrics are served on port 8081, which is only open inside Docker. The public port answers just `/livez` and `/readyz`.
 
+## Put it online
+
+You need an Ubuntu server with about 4 GB of memory, and a domain or subdomain that points to its IP address. Open ports 80 and 443 in the server's firewall. Then run this on the server, in the project folder:
+
+```bash
+bash deploy/install.sh trackyard.example.com
+```
+
+It installs Docker if needed, makes a random database password and starts everything. Caddy gets the HTTPS certificate and renews it. After a `git pull`, run the same command again to update.
+
+Online, visitors press **Try the demo** and get a team of their own with examples. Each demo can have 500 jobs and 20 workflows, and is deleted after a day. Creating normal accounts is switched off there.
+
+To try the demo on your own computer:
+
+```powershell
+docker compose -f docker-compose.yml -f deploy/local-demo.yml up --build -d
+```
+
+The Grafana dashboard isn't public. To see it, run `ssh -L 3030:localhost:3030 ubuntu@YOUR-SERVER` and open http://localhost:3030.
+
 ## Known limits
 
-- The ports are only open to your own computer. To put it online, add HTTPS first.
 - Forgotten passwords can't be reset yet, because that needs an email service.
-- The limit on wrong passwords is kept in memory, so it resets on a restart.
+- The limits on wrong passwords and new demos are kept in memory, so they reset on a restart.
+- The online setup makes no database backups. That's fine for a demo, but not for real data.
 - Steps can't pass data to each other yet, and workflows can't be deleted.
 - A handler that ignores interrupts can't be stopped and keeps its slot.
 

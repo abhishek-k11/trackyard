@@ -6,9 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.trackyard.account.Accounts;
+import dev.trackyard.account.AttemptLimiter;
 import dev.trackyard.account.Caller;
-import dev.trackyard.account.LoginLimiter;
 import dev.trackyard.account.Teams;
+import dev.trackyard.demo.DemoTeams;
 import dev.trackyard.job.Job;
 import dev.trackyard.job.JobNews;
 import dev.trackyard.job.JobRepository;
@@ -17,6 +18,7 @@ import dev.trackyard.job.NewJob;
 import dev.trackyard.workflow.Step;
 import dev.trackyard.workflow.Workflow;
 import dev.trackyard.workflow.WorkflowRepository;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -40,6 +42,7 @@ class TeamTest {
     private static WorkflowRepository workflows;
     private static Accounts accounts;
     private static Teams teams;
+    private static DemoTeams demos;
 
     @BeforeAll
     static void startDatabase() {
@@ -51,6 +54,7 @@ class TeamTest {
         workflows = new WorkflowRepository(jdbc, transaction, jobs, news, new JsonMapper());
         accounts = new Accounts(jdbc, transaction, new BCryptPasswordEncoder());
         teams = new Teams(jdbc);
+        demos = new DemoTeams(accounts, workflows, jdbc, transaction, new JsonMapper());
     }
 
     @BeforeEach
@@ -165,7 +169,7 @@ class TeamTest {
     void apiKeyBelongsToItsTeamAndStopsWhenDeleted() {
         Caller ann = signUp("ann@example.com");
         Teams.NewApiKey created = teams.createApiKey(ann.teamId(), "app");
-        assertEquals(new Caller(ann.teamId(), null, false), accounts.findByApiKey(created.secret()).orElseThrow());
+        assertEquals(new Caller(ann.teamId(), null, false, false), accounts.findByApiKey(created.secret()).orElseThrow());
         assertTrue(teams.apiKeys(ann.teamId()).getFirst().lastUsedAt() != null);
         assertTrue(teams.deleteApiKey(ann.teamId(), created.key().id()));
         assertTrue(accounts.findByApiKey(created.secret()).isEmpty());
@@ -208,13 +212,43 @@ class TeamTest {
 
     @Test
     void tooManyWrongPasswordsAreBlocked() {
-        LoginLimiter limiter = new LoginLimiter();
+        AttemptLimiter limiter = new AttemptLimiter(10, Duration.ofMinutes(15));
         for (int i = 0; i < 10; i++) {
             assertFalse(limiter.isBlocked("ann 1.2.3.4"));
-            limiter.failed("ann 1.2.3.4");
+            limiter.count("ann 1.2.3.4");
         }
         assertTrue(limiter.isBlocked("ann 1.2.3.4"));
         assertFalse(limiter.isBlocked("ann 5.6.7.8"));
+    }
+
+    // --- Demo
+
+    @Test
+    void everyVisitorGetsTheirOwnDemoWithExamples() {
+        Caller first = login(demos.create().userId());
+        DemoTeams.Demo second = demos.create();
+        assertTrue(first.demo());
+        assertEquals(2, workflows.list(first.teamId()).size());
+        assertEquals(4, jobs.list(first.teamId(), null, null, 50).size());
+        assertTrue(workflows.findRun(first.teamId(), second.runId()).isEmpty());
+        // Visitors must not get what belongs to the owner of the server
+        assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), signUp("ann@example.com").teamId());
+    }
+
+    @Test
+    void onlyOldDemosAreDeleted() {
+        Caller old = login(demos.create().userId());
+        Caller recent = login(demos.create().userId());
+        Caller ann = signUp("ann@example.com");
+        teams.createApiKey(old.teamId(), "key");
+        jdbc.update("UPDATE teams SET created_at = now() - interval '2 days' WHERE id IN (?, ?)",
+                old.teamId(), ann.teamId());
+        demos.deleteOld();
+        assertTrue(teams.members(old.teamId()).isEmpty());
+        assertTrue(jobs.list(old.teamId(), null, null, 50).isEmpty());
+        assertEquals(1, teams.members(recent.teamId()).size());
+        assertEquals(4, jobs.list(recent.teamId(), null, null, 50).size());
+        assertEquals(1, teams.members(ann.teamId()).size()); // a normal team stays, however old
     }
 
     // --- Helpers

@@ -13,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +24,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Starts the whole app and talks to it like a browser and like an app with an API key. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+    "management.server.port=0", "trackyard.accounts.demo=true"})
 class SecurityTest {
 
     private static final PostgreSQLContainer POSTGRES = TestDatabase.start();
@@ -113,6 +116,24 @@ class SecurityTest {
         assertEquals(200, member.get("/api/team").statusCode());
         assertEquals(403, member.post("/api/team/keys", "{\"name\":\"x\"}").statusCode());
         assertEquals(403, member.post("/api/team/invites", "").statusCode());
+    }
+
+    @Test
+    void demoVisitorsGetInButHaveLimits() throws Exception {
+        Browser visitor = new Browser();
+        HttpResponse<String> started = visitor.post("/api/auth/demo", "");
+        assertEquals(201, started.statusCode());
+        assertEquals(200, visitor.get("/api/runs/" + field(started, "runId")).statusCode());
+        assertEquals(404, ann.get("/api/runs/" + field(started, "runId")).statusCode());
+        assertEquals(403, visitor.post("/api/team/invites", "").statusCode());
+
+        String step = "{\"name\":\"s%d\",\"type\":\"demo.sleep\",\"payload\":{\"seconds\":0}}";
+        String steps = IntStream.range(0, 100).mapToObj(step::formatted).collect(Collectors.joining(","));
+        String workflow = field(visitor.post("/api/workflows", "{\"name\":\"big\",\"steps\":[" + steps + "]}"), "id");
+        for (int i = 0; i < 4; i++) {
+            assertEquals(201, visitor.post("/api/workflows/" + workflow + "/runs", "").statusCode());
+        }
+        assertEquals(429, visitor.post("/api/workflows/" + workflow + "/runs", "").statusCode());
     }
 
     @Test

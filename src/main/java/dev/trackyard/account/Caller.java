@@ -7,6 +7,7 @@ import java.util.UUID;
  * from the request itself, so nobody can ask for another team's data.
  *
  * @param userId the person, or null when an API key is used
+ * @param demo   whether this is a visitor of the online demo
  */
-public record Caller(UUID teamId, UUID userId, boolean owner) {
+public record Caller(UUID teamId, UUID userId, boolean owner, boolean demo) {
 }

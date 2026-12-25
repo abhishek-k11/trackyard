@@ -28,9 +28,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class TeamController {
 
     private final Teams teams;
+    private final DemoLimits demoLimits;
 
-    public TeamController(Teams teams) {
+    public TeamController(Teams teams, DemoLimits demoLimits) {
         this.teams = teams;
+        this.demoLimits = demoLimits;
     }
 
     public record Team(List<Member> members, List<ApiKey> apiKeys) {
@@ -50,6 +52,7 @@ public class TeamController {
     @PostMapping("/invites")
     @ResponseStatus(HttpStatus.CREATED)
     public NewInvite invite(@AuthenticationPrincipal Caller caller) {
+        demoLimits.refuseInDemo(caller); // it would be a way around closed sign-ups
         return new NewInvite(teams.invite(caller.teamId()));
     }
 
