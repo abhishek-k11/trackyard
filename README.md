@@ -8,6 +8,10 @@ Jobs can run alone or as steps of a workflow, in order or side by side. The queu
 
 A web dashboard shows everything live, and has a visual builder where you draw workflows like a transit map.
 
+[![Watch the demo: a worker is killed, and the job survives](docs/thumbnail.png)](docs/demo.mp4)
+
+The demo takes one minute and has no sound. A real worker process is killed, and only the waiting is sped up.
+
 ![The front page, where you can crash a worker and watch its job survive](docs/home.png)
 
 ![The overview, with finished and failed jobs, schedules and the latest runs](docs/overview.png)
@@ -165,6 +169,8 @@ Fields for a new job. Only `type` is required.
 | `idempotencyKey` | Sending the same key again returns the first job instead of adding another |
 
 ## How it works
+
+![A worker is killed in the middle of a job, and another one takes over and finishes it](docs/crash.gif)
 
 ```
         add                  claim, heartbeat, save result
