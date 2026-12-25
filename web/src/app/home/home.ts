@@ -65,7 +65,8 @@ import { CrashDemo } from './crash-demo';
       <div>
         <dt class="text-lg font-bold">Handle the rush</dt>
         <dd class="mt-1">
-          8,184 jobs per second with four workers on one laptop, and every job ran exactly once.
+          About 7,500 jobs per second with four workers on one laptop, and every job ran exactly
+          once.
         </dd>
       </div>
     </dl>

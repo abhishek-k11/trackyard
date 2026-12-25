@@ -13,7 +13,7 @@ A web dashboard shows everything live, and has a visual builder where you draw w
 ![A workflow run, with a map of its steps and a timeline](docs/run.png)
 
 - **Survives crashes.** If a worker dies, another one takes over its jobs within about 25 seconds.
-- **Fast.** 8,184 jobs per second on a laptop with 4 workers, and each job ran exactly once ([load test](#load-test)).
+- **Fast.** 7,566 jobs per second on a laptop with 4 workers, and each job ran exactly once ([load test](#load-test)).
 - **Workflows** with parallel steps, schedules, retries, and steps that use each other's results.
 - **AI help (optional)** that explains why a job failed and what to do.
 - **Live dashboard** with accounts, teams and API keys.
@@ -237,9 +237,9 @@ powershell -ExecutionPolicy Bypass -File loadtest\run.ps1
 
 | | Before | After |
 |---|---|---|
-| 1 worker, jobs finished per second | 1,813 | 3,884 |
-| 2 workers | 1,930 | 6,467 |
-| 4 workers | 1,874 | 8,184 |
+| 1 worker, jobs finished per second | 1,813 | 3,842 |
+| 2 workers | 1,930 | 5,920 |
+| 4 workers | 1,874 | 7,566 |
 | Waiting time before a job starts, median | 251 ms | 26 ms |
 | Waiting time, 99% start within | 499 ms | 50 ms |
 
